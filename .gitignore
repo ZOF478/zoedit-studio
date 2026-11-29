@@ -16,6 +16,10 @@ public/audio/*
 !public/audio/.gitkeep
 public/user-assets/*
 !public/user-assets/.gitkeep
+public/map-datasets/*
+!public/map-datasets/.gitkeep
+src/generated/mapDatasets.generated.ts
+src/generated/map-datasets/
 *.log
 .zoedit_*
 

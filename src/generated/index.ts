@@ -1,18 +1,20 @@
 import type { ComponentType } from "react";
 import { Scene1 } from "./Scene1";
 import { Scene2 } from "./Scene2";
-import { Scene3 } from "./Scene3";
-import { Scene4 } from "./Scene4";
-import { Scene5 } from "./Scene5";
-import { Scene6 } from "./Scene6";
-import { Scene7 } from "./Scene7";
-import { Scene8 } from "./Scene8";
 
 export type GeneratedSceneProps = {
+  primaryColor: string;
+  primaryOnColor: string;
   accentColor: string;
+  accentOnColor: string;
+  accentOnSurfaceColor: string;
   secondaryColor: string;
+  secondaryOnColor: string;
   surfaceColor: string;
+  surfaceOnColor: string;
   surfaceAltColor: string;
+  surfaceAltOnColor: string;
+  surfaceBorderColor: string;
   bgColor: string;
   textColor: string;
   mutedColor: string;
@@ -33,10 +35,4 @@ export type GeneratedSceneProps = {
 export const GENERATED_SCENES: Record<string, ComponentType<GeneratedSceneProps>> = {
   Scene1,
   Scene2,
-  Scene3,
-  Scene4,
-  Scene5,
-  Scene6,
-  Scene7,
-  Scene8,
 };

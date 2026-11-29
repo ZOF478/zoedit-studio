@@ -10,6 +10,7 @@ export type BuildSfxCuesInput = {
   durationSec: number;
   elements: CueElement[];
   mode?: SfxCueMode;
+  camera?: string;
 };
 
 const asStrings = (value: unknown): string[] => {
@@ -47,6 +48,7 @@ export const buildStaggeredSfxCues = ({
   durationSec,
   elements,
   mode = "voiceover",
+  camera = "static",
 }: BuildSfxCuesInput): SfxCue[] => {
   const safeFps = Math.max(1, Math.round(fps));
   const durationFrames = Math.max(
@@ -231,6 +233,12 @@ export const buildStaggeredSfxCues = ({
         break;
     }
   });
+
+  if (camera !== "static" && durationFrames > beat(0.7)) {
+    const cameraSound: SfxCueSound =
+      /zoom|push/i.test(camera) ? "slide" : "whoosh-soft";
+    pushCue(beat(0.12), cameraSound, baseVolume * 0.82);
+  }
 
   if (silent && cues.length === 0) {
     cues.push({ frameOffset: beat(0.28), sound: "pop", volume: 0.18 });

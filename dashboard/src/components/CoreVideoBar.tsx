@@ -123,6 +123,13 @@ export function CoreVideoBar({
   const isToolbar = variant === 'toolbar';
   const toolbarRef = useRef<HTMLElement | null>(null);
   const [showFullModeLabels, setShowFullModeLabels] = useState(false);
+  const durationOptions = DURATION_OPTIONS.some((option) => option.id === targetDuration)
+    ? DURATION_OPTIONS
+    : [
+        ...DURATION_OPTIONS.filter((option) => option.id !== 'auto'),
+        { id: targetDuration, label: `${targetDuration}s` },
+        DURATION_OPTIONS[DURATION_OPTIONS.length - 1],
+      ];
 
   useLayoutEffect(() => {
     if (!isToolbar) return;
@@ -173,7 +180,7 @@ export function CoreVideoBar({
         title: t('احترام منطقة الأمان', 'Respect Safe Zone'),
         tone: 'emerald' as const,
       },
-    ];
+    ].filter((mode) => mode.id !== 'safe' || aspectRatio === '9:16');
     const toneClasses = {
       violet: {
         on: 'border-violet-400/45 bg-violet-500/20 text-violet-100',
@@ -262,7 +269,7 @@ export function CoreVideoBar({
             className="h-6 cursor-pointer appearance-none bg-transparent pe-4 font-mono text-[9px] font-bold text-slate-100 outline-none disabled:cursor-not-allowed disabled:opacity-40"
             aria-label={t('المدة', 'Duration')}
           >
-            {DURATION_OPTIONS.map((option) => (
+            {durationOptions.map((option) => (
               <option key={option.id} value={option.id} className="bg-[#10141D] text-slate-100">
                 {option.id === 'auto' ? t('تلقائي', 'Auto') : option.label}
               </option>
@@ -416,7 +423,7 @@ export function CoreVideoBar({
           </div>
           <div className="flex flex-1 items-center">
             <div className="grid w-full grid-cols-5 gap-1.5 rounded-xl border border-white/10 bg-[#10141D] p-1">
-              {DURATION_OPTIONS.map((option) => (
+              {durationOptions.map((option) => (
                 <button
                   key={option.id}
                   type="button"
@@ -495,25 +502,27 @@ export function CoreVideoBar({
                 tone="amber"
               />
             </div>
-            <div className="flex items-center gap-2 rounded-lg border border-emerald-400/20 bg-[#10141D] px-2 py-1.5">
-              <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-emerald-300" />
-              <span className="min-w-0 flex-1 text-start text-[10px] font-semibold leading-snug text-slate-300">
-                {t('احترام منطقة الأمان', 'Respect Safe Zone')}
-              </span>
-              <span
-                className={`shrink-0 font-mono text-[9px] ${respectSafeZone ? 'text-emerald-200' : 'text-slate-500'}`}
-              >
-                {respectSafeZone ? t('مفعّل', 'ON') : t('مغلق', 'OFF')}
-              </span>
-              <ModeInfoPopover mode="safe" />
-              <ToggleSwitch
-                checked={respectSafeZone}
-                onChange={() => onChangeRespectSafeZone(!respectSafeZone)}
-                disabled={disabled}
-                label={t('تبديل احترام منطقة الأمان', 'Toggle respect safe zone')}
-                tone="emerald"
-              />
-            </div>
+            {aspectRatio === '9:16' ? (
+              <div className="flex items-center gap-2 rounded-lg border border-emerald-400/20 bg-[#10141D] px-2 py-1.5">
+                <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-emerald-300" />
+                <span className="min-w-0 flex-1 text-start text-[10px] font-semibold leading-snug text-slate-300">
+                  {t('احترام منطقة الأمان', 'Respect Safe Zone')}
+                </span>
+                <span
+                  className={`shrink-0 font-mono text-[9px] ${respectSafeZone ? 'text-emerald-200' : 'text-slate-500'}`}
+                >
+                  {respectSafeZone ? t('مفعّل', 'ON') : t('مغلق', 'OFF')}
+                </span>
+                <ModeInfoPopover mode="safe" />
+                <ToggleSwitch
+                  checked={respectSafeZone}
+                  onChange={() => onChangeRespectSafeZone(!respectSafeZone)}
+                  disabled={disabled}
+                  label={t('تبديل احترام منطقة الأمان', 'Toggle respect safe zone')}
+                  tone="emerald"
+                />
+              </div>
+            ) : null}
           </div>
         </div>
 

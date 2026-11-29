@@ -1,6 +1,6 @@
 # Zoedit Studio
 
-**AI-Directed Motion Graphics Studio — v1.3.2**
+**AI-Directed Motion Graphics Studio — v1.3.3**
 
 **Zoedit Studio — استوديو الموشن جرافيك بمساعدة الذكاء الاصطناعي**
 
@@ -9,11 +9,30 @@ Zoedit Studio turns an idea, script, logo, or screenshot into a rendered short-f
 - Live app: **https://studio.zoedit.com**
 - Source: **https://github.com/ZOF478/zoedit-studio**
 - Contact: **studio@zoedit.com**
-- Current version: **1.3.2** (`zoedit-studio --version`)
+- Current version: **1.3.3** (`zoedit-studio --version`)
 
 ## The Story Behind Zoedit Studio
 
 Built by a freelance video editor ([zoedit.com](https://zoedit.com)) facing two real constraints: working on a low-spec computer where heavy motion tools slow everything down, and keeping up with the speed of the AI era. Instead of waiting to be replaced by generic AI tools, I engineered my own AI-directed motion system — combining the best Remotion primitives, custom skills, and smart framing to produce studio-grade videos at minimal cost. Originally built for my own client work, now shared open-source with creators and editors everywhere.
+
+## Modular Scene-Generation Architecture (v1.3.3)
+
+Layout rules, color contrast, sound effects, motion direction, and library discovery now live in isolated modules under `dashboard/generation/`, so changing one system cannot silently regress another.
+
+- **AST-based scene sanitizer** — `dashboard/sceneSanitizer.ts` uses the real TypeScript Compiler AST to inject and validate `extrapolateLeft` / `extrapolateRight: "clamp"` in nested and multi-line `interpolate()` calls.
+- **Smart WCAG contrast** — `src/utils/wcagPalette.ts` derives adaptive surface and text pairings from the Background, Primary, and Accent brand anchors with verified contrast.
+- **Aspect-ratio-aware layouts** — `dashboard/generation/layoutRules.ts` enforces true vertical/horizontal centering and stacks split-screen scenes top-and-bottom in `9:16`, while keeping side-by-side columns in `16:9`.
+- **Dynamic asset and library discovery** — `dashboard/generation/installedLibraries.ts` exposes installed scene libraries, and `dashboard/mapDatasets.ts` detects local `.geojson` / `.topojson` files in `public/map-datasets/` for offline multi-layer vector maps.
+- **Frame-synced SFX** — local sound-effect durations are scanned dynamically so whooshes, pops, and risers align with camera moves and visual reveals.
+
+## What's New in v1.3.3
+
+- **Modular Scene-Generation Architecture** — separated layout, color contrast, sound effects, motion direction, and library discovery into isolated modules so updates to one area never cause regressions in another.
+- **TypeScript AST Clamp Sanitizer** — replaced regex checks with a real TypeScript Compiler AST parser that accurately injects and validates `extrapolateLeft` / `extrapolateRight: "clamp"` across nested and multi-line `interpolate()` calls.
+- **Smart WCAG Contrast & Adaptive Brand Palette** — derives harmonious, high-contrast surfaces and text pairings from your Background, Primary, and Accent brand anchors so elements never look washed out.
+- **True Centering & Aspect-Ratio Split Layouts** — enforces exact vertical and horizontal centering across root frames and split panels, automatically stacking split-screen scenes top-and-bottom in `9:16` vertical videos while keeping side-by-side columns in `16:9`.
+- **Offline Multi-Layer Vector Maps & Dynamic Library Discovery** — automatically detects all installed visualization/icon libraries and local GeoJSON/TopoJSON map datasets (`public/map-datasets/`) to render real borders, road networks, and city routes offline.
+- **Frame-Synced Sound Effects** — dynamically scans local SFX durations and syncs whooshes, pops, and risers to camera movements and visual reveals.
 
 ## What's New in v1.3.2
 
@@ -46,6 +65,7 @@ Built by a freelance video editor ([zoedit.com](https://zoedit.com)) facing two 
 | **v1.3.0** | Multi-provider audio + user visuals | Edge TTS and offline Piper TTS join ElevenLabs; secure image/logo uploads; cinematic asset motion; cleaner guide, metadata, and version alignment. |
 | **v1.3.1** | Rich generation restoration | Restored rich scene generation, asset injection, voiceover confirmation modal, and topic prompt generator. |
 | **v1.3.2** | Reliability & safety | Self-healing scene retries, strict offline sanitizer, cumulative fallback alerts, targeted quick tweaks, and two-step cancel confirmation. |
+| **v1.3.3** | Modular architecture + offline maps | Isolated scene-generation modules, AST clamp sanitizer, smart WCAG palette derivation, aspect-ratio split layouts, offline multi-layer vector maps, and frame-synced SFX. |
 
 ## Highlights
 
@@ -146,7 +166,7 @@ Run it from any folder. The CLI resolves the project, `.env`, dashboard, and Rem
 | `--no-open` | off | Do not open a browser. Useful for VPS, containers, and headless machines. |
 | `--open` | off | Force-open the browser even when an SSH session is detected. |
 | `--help`, `-h` | — | Print usage, flags, and examples. |
-| `--version`, `-v` | — | Print the installed version (currently `1.3.2`). |
+| `--version`, `-v` | — | Print the installed version (currently `1.3.3`). |
 
 The CLI reuses an already-running Zoedit Studio instance and automatically reclaims stale Zoedit Studio listeners. Remotion Studio uses the first free port in `3333`–`3353`. The dashboard is served at `/`; open `/studio/` to launch Remotion Studio.
 
@@ -323,6 +343,12 @@ import { Img, staticFile } from "remotion";
 
 External URLs, inline data images, and unsafe static paths are rejected by the scene validator.
 
+## Local Vector Map Datasets (Offline)
+
+Place high-detail vector maps in **`public/map-datasets/`** using standard `.geojson`, `.topojson`, or `.json` files. The host discovers each dataset automatically and inspects its layers, geometry types, properties, city point coordinates, and bounds, then passes that structure to the scene generator.
+
+When a dataset matches the requested region, generated scenes render it fully offline with `d3-geo` + `topojson-client` in three layers: full administrative/regional borders, the complete road/highway network as subtle background lines, and real city markers connected by an animated glowing route with a smooth camera pan/zoom. No map tiles, remote URLs, or runtime file reads are used.
+
 ## Zero-Scroll Desktop NLE Workspace
 
 The dashboard is built as a fixed **100vh** NLE:
@@ -391,10 +417,12 @@ zoedit-studio/
 ├── scripts/                    Setup, install, and maintenance scripts
 ├── dashboard/                  Express + Vite studio UI and API
 │   ├── tts/                    Edge/Piper catalogs and providers
+│   ├── mapDatasets.ts          Local GeoJSON/TopoJSON discovery and prompt metadata
 │   └── userAssets.ts           Secure upload, SVG sanitizer, manifest
 ├── src/                        Remotion composition and generated scenes
 ├── public/
 │   ├── audio/                  Generated voiceover audio (git-ignored)
+│   ├── map-datasets/           Local GeoJSON/TopoJSON map datasets (git-ignored)
 │   ├── sfx/                    Local sound-effect library
 │   └── user-assets/            Uploaded logos/screenshots (git-ignored)
 ├── out/                        Rendered videos and caches (git-ignored)
@@ -402,6 +430,16 @@ zoedit-studio/
 ```
 
 ## Release History
+
+### v1.3.3 — Modular architecture and offline multi-layer maps
+
+- Split scene-generation guidance into isolated modules: `layoutRules.ts`, `colorRules.ts`, `sfxRules.ts`, `motionDirection.ts`, and `installedLibraries.ts`.
+- Replaced regex sanitizer checks with a TypeScript Compiler AST parser that injects and validates `extrapolateLeft` / `extrapolateRight: "clamp"` in nested and multi-line `interpolate()` calls.
+- Added smart WCAG contrast derivation for adaptive brand surfaces and text pairings from Background, Primary, and Accent anchors.
+- Enforced true centering and aspect-ratio-aware split layouts: `9:16` stacks split scenes top-and-bottom, while `16:9` keeps side-by-side columns.
+- Added dynamic library discovery plus local map dataset discovery for `.geojson` / `.topojson` files in `public/map-datasets/`, rendering administrative borders, road networks, city markers, and animated routes fully offline.
+- Synced SFX strictly to local sound-effect durations so whooshes, pops, and risers follow camera moves and visual reveals.
+- Bumped the root package, dashboard package, metadata, UI version badge, and documentation to `1.3.3`.
 
 ### v1.3.2 — Reliability, safety, and targeted recovery
 
@@ -453,7 +491,7 @@ npx tsc --noEmit                 # root TypeScript check
 Verify the CLI version:
 
 ```bash
-zoedit-studio --version          # prints 1.3.2
+zoedit-studio --version          # prints 1.3.3
 ```
 
 ## License

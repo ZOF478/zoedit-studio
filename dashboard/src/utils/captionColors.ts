@@ -6,6 +6,9 @@ import type {
 } from '../types/studio';
 
 export const DEFAULT_CAPTION_BOTTOM_OFFSET = 20;
+export const DEFAULT_CAPTION_SIZE = 100;
+export const CAPTION_SIZE_MIN = 70;
+export const CAPTION_SIZE_MAX = 150;
 
 export const CAPTION_COLOR_SOURCES: CaptionColorSource[] = [
   'background',
@@ -134,6 +137,18 @@ export function normalizeCaptionBottomOffset(
   const numeric = Number(value);
   if (!Number.isFinite(numeric)) return fallback;
   return Math.min(40, Math.max(10, Math.round(numeric)));
+}
+
+export function normalizeCaptionSize(
+  value: unknown,
+  fallback = DEFAULT_CAPTION_SIZE,
+): number {
+  const numeric = Number(value);
+  if (!Number.isFinite(numeric)) return fallback;
+  return Math.min(
+    CAPTION_SIZE_MAX,
+    Math.max(CAPTION_SIZE_MIN, Math.round(numeric)),
+  );
 }
 
 export function resolveCaptionStyle(

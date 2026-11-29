@@ -8,6 +8,7 @@ import {
   MicOff,
   Play,
   RefreshCw,
+  RotateCcw,
   Wallet,
 } from 'lucide-react';
 import { useI18n } from '../i18n';
@@ -16,6 +17,7 @@ import { APP_VERSION } from '../version';
 interface TopHeaderProps {
   onOpenSettings: () => void;
   onOpenGuide: () => void;
+  onResetPreferences: () => void;
   onExport: () => void;
   exportDisabled?: boolean;
   voiceoverEnabled: boolean;
@@ -45,6 +47,7 @@ function formatNumber(value: number | null | undefined): string {
 export function TopHeader({
   onOpenSettings,
   onOpenGuide,
+  onResetPreferences,
   onExport,
   exportDisabled = false,
   voiceoverEnabled,
@@ -202,6 +205,16 @@ export function TopHeader({
         >
           <KeyRound className="h-3.5 w-3.5 text-sky-400" />
           <span className="hidden xl:inline">{t('إعدادات API', 'API & Keys')}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={onResetPreferences}
+          aria-label={t('إعادة ضبط الإعدادات الافتراضية', 'Reset preferences to defaults')}
+          title={t('إعادة ضبط الإعدادات الافتراضية', 'Reset preferences to defaults')}
+          className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-[#141923] text-slate-300 transition-colors hover:border-amber-400/40 hover:text-amber-100 cursor-pointer"
+        >
+          <RotateCcw className="h-3.5 w-3.5 text-amber-300" />
         </button>
 
         <button

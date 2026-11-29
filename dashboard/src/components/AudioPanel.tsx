@@ -60,6 +60,8 @@ interface AudioPanelProps {
   onChangeCaptionColors: (next: CaptionColors) => void;
   captionBottomOffset: number;
   onChangeCaptionBottomOffset: (value: number) => void;
+  captionSize: number;
+  onChangeCaptionSize: (value: number) => void;
   emptyScriptPreference: EmptyVoiceoverBehavior;
   onChangeEmptyScriptPreference: (value: EmptyVoiceoverBehavior) => void;
   disabled?: boolean;
@@ -231,6 +233,8 @@ export function AudioPanel({
   onChangeCaptionColors,
   captionBottomOffset,
   onChangeCaptionBottomOffset,
+  captionSize,
+  onChangeCaptionSize,
   emptyScriptPreference,
   onChangeEmptyScriptPreference,
   disabled = false,
@@ -1094,6 +1098,8 @@ export function AudioPanel({
             onChangeCaptionColors={onChangeCaptionColors}
             captionBottomOffset={captionBottomOffset}
             onChangeCaptionBottomOffset={onChangeCaptionBottomOffset}
+            captionSize={captionSize}
+            onChangeCaptionSize={onChangeCaptionSize}
             disabled={disabled}
           />
         ) : null}

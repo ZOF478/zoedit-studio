@@ -745,6 +745,7 @@ export function buildPreviewVideoData(options: BuildPreviewDataOptions): VideoDa
       watermark: options.brandKit.watermark.slice(0, 60),
       watermark_enabled: options.brandKit.watermarkEnabled,
       watermark_position: options.brandKit.watermarkPosition ?? 'top-left',
+      watermark_size: options.brandKit.watermarkSize ?? 100,
     },
     sfx: {
       enabled: options.sfxEnabled,

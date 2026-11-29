@@ -38,15 +38,25 @@ import {
 } from "./sfx";
 import type { CaptionConfig, Scene, SceneElement, SfxCue, UserAsset } from "./types";
 import { ensureSceneFonts, FONT_FAMILY } from "./fonts";
+import { resolveWcagPalette } from "./utils/wcagPalette";
 
 type CustomTsxElement = Extract<SceneElement, { type: "custom_tsx" }>;
 
 type ScenePalette = {
   background: string;
+  backgroundAlt: string;
+  primary: string;
+  primaryOn: string;
   accent: string;
+  accentOn: string;
+  accentOnSurface: string;
   secondary: string;
+  secondaryOn: string;
   surface: string;
+  surfaceOn: string;
   surfaceAlt: string;
+  surfaceAltOn: string;
+  surfaceBorder: string;
   text: string;
   muted: string;
   characterBody: string;
@@ -54,9 +64,6 @@ type ScenePalette = {
   characterAccent: string;
   characterShadow: string;
 };
-
-const FALLBACK_ACCENT = "#E77B40";
-const FALLBACK_BACKGROUND = "#0B0F17";
 
 const transitionTiming = () =>
   springTiming({
@@ -126,17 +133,6 @@ const safeHex = (value: unknown, fallback: string): string => {
     : fallback;
 };
 
-const hexLuminance = (hex: string): number => {
-  const value = hex.replace("#", "");
-  const channels = [0, 2, 4].map((offset) => {
-    const channel = Number.parseInt(value.slice(offset, offset + 2), 16) / 255;
-    return channel <= 0.03928
-      ? channel / 12.92
-      : Math.pow((channel + 0.055) / 1.055, 2.4);
-  });
-  return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
-};
-
 const withAlpha = (hex: string, alpha: number): string => {
   const value = hex.replace("#", "");
   const r = Number.parseInt(value.slice(0, 2), 16);
@@ -146,50 +142,41 @@ const withAlpha = (hex: string, alpha: number): string => {
   return `rgba(${r}, ${g}, ${b}, ${clamped})`;
 };
 
-const mixHex = (a: string, b: string, amount: number): string => {
-  const parse = (hex: string) => {
-    const value = hex.replace("#", "");
-    return [0, 2, 4].map((offset) =>
-      Number.parseInt(value.slice(offset, offset + 2), 16),
-    );
-  };
-  const [r1, g1, b1] = parse(a);
-  const [r2, g2, b2] = parse(b);
-  const ratio = Math.min(1, Math.max(0, amount));
-  const channel = (from: number, to: number) =>
-    Math.round(from + (to - from) * ratio)
-      .toString(16)
-      .padStart(2, "0");
-  return `#${channel(r1, r2)}${channel(g1, g2)}${channel(b1, b2)}`;
-};
+const brandString = (value: unknown): string | undefined =>
+  typeof value === "string" && value.trim() ? value.trim() : undefined;
 
 const buildPalette = (scene: Scene, brand: Record<string, unknown>): ScenePalette => {
-  const background = safeHex(brand.background, FALLBACK_BACKGROUND);
-  const accent = safeHex(brand.accent ?? brand.primary, FALLBACK_ACCENT);
-  const secondary = safeHex(brand.secondary, accent);
-  const isDark = hexLuminance(background) < 0.4;
-  const surface = mixHex(secondary, background, isDark ? 0.16 : 0.24);
-  const surfaceAlt = mixHex(secondary, background, isDark ? 0.3 : 0.4);
-  const text = safeHex(
-    brand.text,
-    isDark ? "#F8FAFC" : "#0F172A",
-  );
-  const muted = safeHex(
-    brand.muted,
-    isDark ? "rgba(226, 232, 240, 0.72)" : "rgba(15, 23, 42, 0.68)",
-  );
+  const palette = resolveWcagPalette({
+    bgColor: brandString(brand.background),
+    primaryColor: brandString(brand.primary),
+    accentColor: brandString(brand.accent) ?? brandString(brand.primary),
+    secondaryColor: brandString(brand.secondary),
+    textColor: brandString(brand.text),
+    surfaceColor: brandString(brand.surface) ?? brandString(brand.secondary),
+    moodText: `${scene.title ?? ""} ${scene.caption ?? ""}`,
+  });
+
   return {
-    background,
-    accent,
-    secondary,
-    surface,
-    surfaceAlt,
-    text,
-    muted,
-    characterBody: isDark ? "#E2E8F0" : "#111827",
-    characterFace: isDark ? "#CBD5E1" : "#1F2937",
-    characterAccent: accent,
-    characterShadow: withAlpha(accent, 0.28),
+    background: palette.bgColor,
+    backgroundAlt: palette.backgroundAlt,
+    primary: palette.primaryColor,
+    primaryOn: palette.primaryOn,
+    accent: palette.safeAccent,
+    accentOn: palette.accentOn,
+    accentOnSurface: palette.accentOnSurface,
+    secondary: palette.secondaryColor,
+    secondaryOn: palette.secondaryOn,
+    surface: palette.surfaceCardBg,
+    surfaceOn: palette.surfaceOn,
+    surfaceAlt: palette.surfaceAlt,
+    surfaceAltOn: palette.surfaceAltOn,
+    surfaceBorder: palette.surfaceBorder,
+    text: palette.primaryText,
+    muted: palette.secondaryText,
+    characterBody: palette.primaryText,
+    characterFace: palette.isDark ? "#CBD5E1" : "#1F2937",
+    characterAccent: palette.safeAccent,
+    characterShadow: withAlpha(palette.safeAccent, 0.28),
   };
 };
 
@@ -316,9 +303,9 @@ const FallbackScene = ({
             alignSelf: isRtl ? "flex-end" : "flex-start",
             padding: "10px 20px",
             borderRadius: 999,
-            border: `1px solid ${withAlpha(palette.accent, 0.5)}`,
-            background: withAlpha(palette.accent, 0.14),
-            color: palette.accent,
+            border: `1px solid ${palette.surfaceBorder}`,
+            background: palette.accent,
+            color: palette.accentOn,
             fontSize: 26,
             fontWeight: 800,
             letterSpacing: "0.06em",
@@ -394,6 +381,7 @@ type WatermarkSettings = {
   text: string;
   enabled: boolean;
   position: string;
+  size: number;
 };
 
 const readWatermarkSettings = (
@@ -418,22 +406,34 @@ const readWatermarkSettings = (
       : typeof brandKit.watermark_position === "string"
         ? brandKit.watermark_position
         : "top-left";
+  const rawSize =
+    typeof nested?.size === "number" ? nested.size : brandKit.watermark_size;
+  const size =
+    typeof rawSize === "number" && Number.isFinite(rawSize)
+      ? Math.min(150, Math.max(70, Math.round(rawSize)))
+      : 100;
 
-  return { text: text.trim(), enabled, position };
+  return { text: text.trim(), enabled, position, size };
 };
 
 const WatermarkOverlay = ({
   text,
   palette,
   position,
+  size,
 }: {
   text: string;
   palette: ScenePalette;
   position: string;
+  size: number;
 }) => {
   if (!text.trim()) return null;
   const isBottom = position.startsWith("bottom");
   const isLeft = position.endsWith("left");
+  const scale =
+    typeof size === "number" && Number.isFinite(size)
+      ? Math.min(1.5, Math.max(0.7, size / 100))
+      : 1;
 
   return (
     <div
@@ -443,14 +443,14 @@ const WatermarkOverlay = ({
         ...(isLeft ? { left: 34 } : { right: 34 }),
         zIndex: 70,
         fontFamily: FONT_FAMILY,
-        fontSize: 28,
+        fontSize: Math.round(28 * scale),
         fontWeight: 700,
         letterSpacing: "0.04em",
-        color: withAlpha(palette.text, 0.7),
-        background: withAlpha(palette.background, 0.38),
-        border: `1px solid ${withAlpha(palette.text, 0.14)}`,
+        color: palette.surfaceOn,
+        background: withAlpha(palette.surface, 0.92),
+        border: `1px solid ${palette.surfaceBorder}`,
         borderRadius: 999,
-        padding: "8px 22px",
+        padding: `${Math.round(8 * scale)}px ${Math.round(22 * scale)}px`,
         direction: "ltr",
         opacity: 0.86,
         pointerEvents: "none",
@@ -518,8 +518,13 @@ const CaptionsOverlay = ({
   if (!timing || !text) return null;
 
   const style = normalizeCaptionStyle(caption.animation_style);
+  const rawSize = caption.size;
+  const captionScale =
+    typeof rawSize === "number" && Number.isFinite(rawSize)
+      ? Math.min(1.5, Math.max(0.7, rawSize / 100))
+      : 1;
   const fontScale = Math.min(1.15, Math.max(0.82, height / 1920));
-  const fontSize = Math.round(36 * fontScale);
+  const fontSize = Math.round(36 * fontScale * captionScale);
   const localFrame = frame - timing.from;
   const sceneDuration = Math.max(1, timing.durationInFrames - 1);
   const progress = Math.min(1, Math.max(0, localFrame / sceneDuration));
@@ -556,9 +561,11 @@ const CaptionsOverlay = ({
         );
 
   const boxStyle = {
-    maxWidth: "88%",
-    padding: `${Math.round(14 * fontScale)}px ${Math.round(28 * fontScale)}px`,
-    borderRadius: 24,
+    maxWidth: captionScale > 1.15 ? "92%" : "88%",
+    padding: `${Math.round(14 * fontScale * captionScale)}px ${Math.round(
+      28 * fontScale * captionScale,
+    )}px`,
+    borderRadius: Math.round(24 * captionScale),
     background: pillBackground,
     border: `1px solid ${withAlpha(baseText, 0.18)}`,
     boxShadow: "0 14px 42px rgba(0, 0, 0, 0.45)",
@@ -726,10 +733,18 @@ const GeneratedScene = ({
       <SceneSfxVolumeContext.Provider value={sfxVolume}>
         <GeneratedSceneBoundary fallback={fallback}>
           <GeneratedComponent
+            primaryColor={palette.primary}
+            primaryOnColor={palette.primaryOn}
             accentColor={palette.accent}
+            accentOnColor={palette.accentOn}
+            accentOnSurfaceColor={palette.accentOnSurface}
             secondaryColor={palette.secondary}
+            secondaryOnColor={palette.secondaryOn}
             surfaceColor={palette.surface}
+            surfaceOnColor={palette.surfaceOn}
             surfaceAltColor={palette.surfaceAlt}
+            surfaceAltOnColor={palette.surfaceAltOn}
+            surfaceBorderColor={palette.surfaceBorder}
             bgColor={palette.background}
             textColor={palette.text}
             mutedColor={palette.muted}
@@ -877,6 +892,7 @@ export const MainComposition = ({ data }: MainProps) => {
           text={watermark.text}
           palette={palette}
           position={watermark.position}
+          size={watermark.size}
         />
       ) : null}
       <ProgressLine palette={palette} />

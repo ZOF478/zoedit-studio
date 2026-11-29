@@ -239,8 +239,12 @@ export function drawRemotionSceneFrame(
     const position = brandKit.watermarkPosition ?? 'top-left';
     const isBottom = position === 'bottom-left' || position === 'bottom-right';
     const isLeft = position === 'top-left' || position === 'bottom-left';
+    const watermarkScale = Math.min(
+      1.5,
+      Math.max(0.7, (brandKit.watermarkSize ?? 100) / 100),
+    );
     ctx.textAlign = isLeft ? 'left' : 'right';
-    ctx.font = '600 20px "IBM Plex Sans Arabic", sans-serif';
+    ctx.font = `600 ${Math.round(20 * watermarkScale)}px "IBM Plex Sans Arabic", sans-serif`;
     ctx.fillText(
       brandKit.watermark.trim(),
       isLeft ? 36 : width - 36,

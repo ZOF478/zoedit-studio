@@ -10,12 +10,67 @@ import dotenv from 'dotenv';
 import express from 'express';
 import type { Request, Response, NextFunction } from 'express';
 import { GoogleGenAI } from '@google/genai';
-import { isNightMoodText, resolveWcagPalette } from '../src/utils/wcagPalette';
+import { isNightMoodText } from '../src/utils/wcagPalette';
 import {
   buildStaggeredSfxCues,
   normalizeSfxCues,
 } from '../src/utils/sfxCues';
+import {
+  buildInstalledLibrariesPrompt,
+  buildSceneImportRule,
+} from './generation/installedLibraries';
+import {
+  ABSOLUTEFILL_LAYOUT_RULES,
+  CHART_GEOMETRY_RULES,
+  cleanBrollPromptSection,
+  DIRECTION_ALIGNMENT_RULES,
+  LAYOUT_VISUAL_QUALITY_CONTRACT,
+  STRICT_CENTERING_RULES,
+  defaultSplitDirection,
+  buildNonOverlapRules,
+  buildRespectSafeZoneSection,
+  buildSafeLayoutSection,
+  buildSplitScreenPlanRule,
+  buildSplitScreenRules,
+} from './generation/layoutRules';
+import {
+  ADAPTIVE_COLOR_RULE,
+  resolveSceneColors,
+} from './generation/colorRules';
+import {
+  FORBIDDEN_SFX_IDS,
+  SFX_AUTO_MATCH,
+  SFX_BY_TYPE,
+  SFX_CATALOG_IDS,
+  SFX_LIBRARY_LIST,
+  SFX_PIVOTAL_TYPES,
+  SFX_SOFT_MOOD,
+  SILENT_SFX_BY_TYPE,
+  SILENT_SFX_CALM,
+  buildSfxLibraryPrompt,
+} from './generation/sfxRules';
+import {
+  CHARACTER_POLICY_PROMPT,
+  HIGH_CRAFT_2D_MOTION_PROMPT,
+  ICONS_AND_CHARACTERS_PROMPT,
+  STICKMAN_RIG_PROMPT,
+  buildCreativeDirectionPrompt,
+  sceneArtDirection,
+  visualArchetype,
+} from './generation/motionDirection';
+import {
+  STRICT_EFFICIENCY_RULE,
+  STRICT_OFFLINE_SCENE_CONTRACT,
+  VALIDATOR_ENFORCED_RULES,
+} from './generation/sceneContracts';
 import type { SfxCue } from '../src/types';
+import {
+  extractGeneratedTsxCode,
+  injectInterpolateClamp,
+  isValidGeneratedComponentName,
+  sanitizeGeneratedTsx,
+  type GeneratedSourceSanitizeOptions,
+} from './sceneSanitizer';
 import {
   DEFAULT_VIDEO_LANGUAGE,
   getVideoLanguage,
@@ -47,6 +102,12 @@ import {
   USER_ASSETS_DIR,
   type UserAssetPayload,
 } from './userAssets';
+import {
+  buildLocalMapDatasetPrompt,
+  ensureMapDatasetsDir,
+  listMapDatasets,
+  MAP_DATASETS_DIR,
+} from './mapDatasets';
 
 const DASHBOARD_DIR = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(DASHBOARD_DIR, '..');
@@ -123,6 +184,7 @@ interface StudioSettings {
   captionAnimationStyle: string;
   captionColors: RenderCaptionColors;
   captionBottomOffset: number;
+  captionSize: number;
   wordsPerScreen: string;
   captionsEnabled: boolean;
   respectSafeZone: boolean;
@@ -263,6 +325,7 @@ interface RenderBrandKit {
   watermark: string;
   watermarkEnabled: boolean;
   watermarkPosition: WatermarkPosition;
+  watermarkSize: number;
 }
 
 type CaptionColorSource =
@@ -308,6 +371,7 @@ interface ProjectStatePayload {
   captionAnimationStyle: string;
   captionColors: RenderCaptionColors;
   captionBottomOffset: number;
+  captionSize: number;
   wordsPerScreen: string;
   captionsEnabled: boolean;
   respectSafeZone: boolean;
@@ -350,6 +414,7 @@ interface RenderJob {
   captionAnimationStyle: string;
   captionColors: RenderCaptionColors;
   captionBottomOffset: number;
+  captionSize: number;
   wordsPerScreen: string;
   captionsEnabled: boolean;
   respectSafeZone: boolean;
@@ -461,6 +526,7 @@ type ParentVideoData = {
       highlight: string;
     };
     bottom_offset?: number;
+    size?: number;
     enabled?: boolean;
   };
   brand_kit: Record<string, string | number | boolean>;
@@ -507,138 +573,9 @@ const SECRET_ENV_KEYS = [
 ] as const;
 const RENDER_STALL_TIMEOUT_MS = 120_000;
 const RENDER_STALL_CHECK_INTERVAL_MS = 5_000;
-const STRICT_EFFICIENCY_RULE =
-  'STRICT EFFICIENCY & NO-LOOP RULE: Write each scene file cleanly in ONE single pass (keep each scene concise, under ~220 lines of clean TypeScript). After writing all scene files and `index.ts`, run at most ONE `npx tsc --noEmit` check. Fix actual TypeScript compiler errors ONLY if any exist, and exit immediately. NEVER run repeated cosmetic micro-edits on font sizes, padding, colors, or coordinates after writing a file.';
-const STRICT_OFFLINE_SCENE_CONTRACT = [
-  '## ZERO-FALLBACK OFFLINE SCENE CONTRACT (HIGHEST PRIORITY — overrides every conflicting instruction above or below)',
-  '1. OFFLINE ONLY: NEVER write "http://", "https://", "ws://", or "wss://" anywhere in a scene file, not even as decorative text in a mock browser or UI label. NEVER use protocol-relative URLs. If a URL-like label is truly needed, use a plain domain such as "example.com".',
-  '2. NO MEDIA OR FILE ASSETS: NEVER use <img>, <Img>, <video>, <audio>, staticFile(), CSS url(), data:image, or any external/local asset reference. Build every visual from inline <svg>, CSS shapes/gradients, and HTML/React elements.',
-  '3. ALLOWED IMPORTS ONLY: Import ONLY from "react" and "remotion". Do NOT import lucide-react, icon libraries, animation libraries, @remotion/* subpackages, internal project components, SFX components, SmartIcon, SilhouetteActor, Stickman, Depth25D, or anything from "./index"/"./types". Draw every icon as a clean inline <svg> and declare the Props type inline.',
-  '4. NO SFX COMPONENTS: The composition owns audio/SFX. Never render <SceneSfx> or import any sound component.',
-  '5. STRICT interpolate(): every inputRange must be a strictly increasing literal sequence such as [0, 15, 30] — NEVER [0, 0, 30], duplicate values, or a dynamic expression that could become equal/reversed. inputRange and outputRange MUST have the exact same length. ALWAYS pass { extrapolateLeft: "clamp", extrapolateRight: "clamp" }.',
-  '6. SAFE spring(): always pass frame and fps from useCurrentFrame()/useVideoConfig(); keep config finite and avoid negative/zero denominators.',
-  '7. SAFE MATH & CSS: guard every division with Math.max(1, denominator) or an equivalent check so no CSS value, transform, opacity, or SVG coordinate becomes NaN or Infinity.',
-  '8. SAFE JSX: escape literal <, >, {, } characters inside JSX text nodes with strings such as {">"} or {"{"}. Double-check every template literal so all ${...} expressions are valid and closed.',
-  '9. NO NETWORK, FILE, DOM MEDIA, eval, require(), dynamic import(), window, document, navigator, process, fs, path, or fetch access of any kind.',
-  'If any later section of this prompt suggests a banned import, asset, icon library, SFX component, or character component, IGNORE that section — this contract wins and the host sanitizer will reject violations.',
-].join('\n');
-const CRISP_VECTOR_MAP_RULE =
-  '- When the prompt requests a map or geographical route, use real geographic data, never hand-guessed borders: import worldData from "world-atlas/countries-110m.json", convert with feature() from "topojson-client", and project with geoMercator()/geoNaturalEarth1() + geoPath() from "d3-geo". Add a subtle coordinate grid, a glowing animated route curve (evolvePath from "@remotion/paths"), and crisp lucide-react pins sized to the target aspect ratio (16:9 or 9:16).';
-const ZOEDIT_LIBRARY_CAPABILITIES = [
-  '## INSTALLED VISUAL LIBRARIES (available for dynamic scene generation)',
-  '- `@iconify/react` + `simple-icons` via `<SmartIcon />` from `../components/SmartIcon`: resolves ANY English keyword or brand name into a crisp vector icon or logo. It searches the Iconify API, fetches clean SVG markup, caches it in memory, blocks frames with `delayRender` for at most 4 seconds, and falls back to a styled monogram badge so headless rendering never stalls or shows a broken image.',
-  '- `SilhouetteActor` from `../components/SilhouetteActor`: a completely featureless human silhouette (no eyes, mouth, nose, or ears) with `standing`, `praying-qiyam`, `praying-sujood`, `sitting-screen`, and self-animating `walking` poses.',
-  '- `lucide-react`: crisp UI, tech, business, and map icons (for example `import { MapPin, Plane, Navigation, ShieldCheck, TrendingUp } from "lucide-react";`). Never hand-code icon `<path>` elements when a lucide icon exists.',
-  '- `d3-geo` + `topojson-client` + `world-atlas/countries-110m.json`: accurate real-world geographic country borders, projections (`geoMercator` / `geoNaturalEarth1`), and animated coordinate routes.',
-  '- `@remotion/paths` & `@remotion/shapes`: mathematical SVG path interpolation, chart geometry, `Rect`, `Circle`, `Triangle`, `Star`, `Pie`, and other primitives — always prefer these over hand-coded shape math.',
-  '- `@remotion/transitions`: available transition primitives/timings for composed motion; the composition owns scene-to-scene transitions, so do not recreate a transition shell inside a scene.',
-  '- `@remotion/google-fonts`: load any additional font family if a specific typography direction genuinely needs it; otherwise inherit the shared multilingual stack.',
-  '- `d3-scale`: use real scales/ticks for charts and data axes instead of guessed pixel positions.',
-  '- `colord`: derive tints, shades, mixtures, and contrast-safe color variants instead of writing manual hex math.',
-  '- `roughjs`: hand-drawn / whiteboard-style diagrams ONLY when the prompt explicitly asks for that look, and ONLY with the deterministic rendering pattern below.',
-  '- `@remotion/noise`: organic subtle motion and natural drift.',
-  '',
-  '## INSTALLED PACKAGE INVENTORY (audit every workspace)',
-  '- Scene/runtime packages to prefer: `remotion`, `react`, `react-dom`, `@remotion/paths`, `@remotion/shapes`, `@remotion/noise`, `@remotion/transitions`, `@remotion/google-fonts`, `@iconify/react`, `simple-icons`, `lucide-react`, `d3-geo`, `d3-scale`, `topojson-client`, `world-atlas`, `roughjs`, `colord`.',
-  '- Dashboard-only packages (never import into Remotion scene files): `@remotion/player`, `motion`, `@google/genai`, `express`, `dotenv`, `vite`, `@vitejs/plugin-react`, `@tailwindcss/vite`.',
-  '- Tooling packages (never import into scene files): `@remotion/cli`, `opencode-ai`, `typescript`, `eslint`, `prettier`, `@types/*`, `tsx`, `tailwindcss`, `autoprefixer`, `esbuild`.',
-  '- ALWAYS prefer importing an installed library over reinventing the capability with raw manual SVG coordinates, hand-built geometry math, or basic CSS fallbacks. Use the library that best fits the job and keep the code lean.',
-  '',
-  '## STRICT NO-FALLBACK RULE (apply on the first pass)',
-  '- NEVER hand-draw crude geometric shapes or stickmen from scratch to represent real objects, religious symbols, clocks, devices, or brands. No guessed circles, rectangles, or `<path>` approximations for a mosque, clock, shield, logo, or human.',
-  '- NEVER draw continents, country borders, map coastlines, or recognizable brand/UI icons manually with guessed SVG `<path>` coordinates.',
-  '- If an installed library fits the job (world-atlas + d3-geo for maps, lucide-react for UI icons, SmartIcon for symbols/brands, SilhouetteActor for human action, @remotion/shapes for geometry, @remotion/paths for curves, d3-scale for charts, colord for color derivation, @remotion/noise for organic motion), hand-drawing or rebuilding it manually is a failure. Use the installed library.',
-  '',
-  '### Symbols, concepts & brand logos (SmartIcon)',
-  'import { SmartIcon } from "../components/SmartIcon";',
-  '<SmartIcon query="mosque" size={64} color={props.accentColor} />',
-  '<SmartIcon query="hourglass" size={48} color={props.accentColor} />',
-  '<SmartIcon query="shield check" size={48} color={props.accentColor} />',
-  '<SmartIcon query="youtube" brand size={56} color={props.textColor} />',
-  '<SmartIcon query="tiktok" brand size={56} />',
-  'Pass ANY English keyword or brand name as `query` (for example "mosque", "facebook", "hourglass", "sword", "brain", "tiktok"). SmartIcon searches Iconify and resolves the icon automatically. Set `brand` to prefer official logos. You may also pass an exact Iconify ID such as `query="mdi:mosque"` or `query="logos:facebook"`. SmartIcon accepts `query`, `size`, `color`, `brand`, and optional `style`/`className`/`title`. NEVER hand-draw the symbol or logo yourself.',
-  '',
-  '### Human action (SilhouetteActor)',
-  'import { SilhouetteActor } from "../components/SilhouetteActor";',
-  '<SilhouetteActor pose="praying-qiyam" color={props.characterBody} size={340} />',
-  'Poses: "standing" | "praying-qiyam" | "praying-sujood" | "sitting-screen" | "walking". Size is the rendered height in pixels; the silhouette breathes and strides on its own via useCurrentFrame(). The silhouette is strictly featureless, so never add eyes, mouth, nose, or ears.',
-  '',
-  '### Real-world maps (d3-geo + topojson-client + world-atlas)',
-  'import worldData from "world-atlas/countries-110m.json";',
-  'import { feature } from "topojson-client";',
-  'import { geoMercator, geoPath } from "d3-geo";',
-  'const countries = feature(worldData as any, (worldData as any).objects.countries) as any;',
-  'const projection = geoMercator().fitExtent([[40, 40], [mapWidth - 40, mapHeight - 40]], targetRegionOrCountries);',
-  'const pathGen = geoPath().projection(projection);',
-  '<path d={pathGen(country) ?? ""} />',
-  'projection([lon, lat]) converts real [longitude, latitude] coordinates into exact [x, y] pixels: Tangier [-5.8, 35.76], Cairo [31.23, 30.04], Mecca [39.82, 21.42].',
-  '',
-  '### Icons (lucide-react)',
-  'import { MapPin, Plane, Navigation, ShieldCheck, TrendingUp } from "lucide-react";',
-  '<MapPin size={32} color={accentColor} />',
-  '',
-  '### Curves & shapes (@remotion/paths & @remotion/shapes)',
-  'import { evolvePath } from "@remotion/paths";',
-  'const dash = evolvePath(progress, routePath);',
-  '<path d={routePath} strokeDasharray={dash.strokeDasharray} strokeDashoffset={dash.strokeDashoffset} />',
-  '',
-  '### Hand-drawn diagrams (roughjs) — MANDATORY deterministic rendering',
-  'Use roughjs for whiteboard/hand-drawn requests and @remotion/noise for organic drift; these complement, never replace, the real map and icon libraries.',
-  'NEVER call rough.svg(), rough.draw(), or rough.generator() paths inside the per-frame render body. Regenerating random rough geometry every frame causes severe frame-by-frame jitter.',
-  'ALWAYS pass a fixed deterministic seed and stable roughness, and compute the drawable ONCE with useMemo:',
-  'const roughGen = useMemo(() => rough.generator(), []);',
-  'const drawable = useMemo(() => roughGen.path(d, { seed: 42, roughness: 1.4 }), []);',
-  'Render the memoized drawable paths and animate drawing progress strictly with SVG strokeDasharray / strokeDashoffset or evolvePath() from @remotion/paths so hand-drawn animations stay silky-smooth at 60fps with zero jitter.',
-].join('\n');
-const LANGUAGE_NEUTRAL_VISUAL_RULE = [
-  '## LANGUAGE-NEUTRAL VISUAL QUALITY (mandatory for every language)',
-  '- Design richness is NEVER reduced because the selected language is non-English (Arabic, Urdu, Persian, Hebrew, Hindi, Bengali, Thai, Chinese, Japanese, Korean, or any other script).',
-  '- Build the EXACT SAME visual hierarchy, structured cards, icon badges, chart/diagram density, layered parallax, and multi-beat motion you would build for an English prompt.',
-  '- Only the visible on-screen strings are localized. Layout structure, spacing, animation quality, decorative depth, and scene ambition must remain identical across languages.',
-  '- Never degrade RTL or non-Latin output into plain filler slides, tiny single labels, transparent/missing containers, generic system fonts, or fewer motion beats.',
-].join('\n');
-
-const CONTINUOUS_VECTOR_RULE = [
-  '## CONTINUOUS VECTOR & CHART STROKES (mandatory)',
-  '- Draw every chart line, curve, connector, orbit, route, and vector path as ONE continuous path (a single `<path>`, or a documented `<polyline>`) with `fill="none"`.',
-  '- Animate draw-on with `pathLength={1}`, `strokeDasharray={1}`, and `strokeDashoffset={1 - progress}` only. Never use small fixed dash arrays such as "6 6" or "4 8", never use pixel-length dash arrays, and never split one series into disconnected subpaths that read as dashes.',
-  '- Keep `strokeLinecap="round"`, `strokeLinejoin="round"`, and a stable `strokeWidth` for the whole draw so the line never thins, breaks, or fragments mid-animation.',
-  '- When a chart has multiple series, draw each series as its own continuous path; never fragment a single series.',
-].join('\n');
-
-const RTL_CHART_PROTECTION_RULE = [
-  '## CHART DIRECTION PROTECTION (mandatory)',
-  '- Charts, graphs, axes, plots, maps, and vector illustrations MUST keep a left-to-right mathematical coordinate system in every language.',
-  '- Wrap each chart/map SVG and its plot container in `direction: "ltr"`, and set explicit `textAnchor` on labels. NEVER set `direction: "rtl"` on the SVG or plot container itself.',
-  '- NEVER mirror a chart with `transform: "scaleX(-1)"`, `flexDirection: "row-reverse"`, negative x-scaling, or swapped x/width values when `props.isRtl` is true. Only mirror text blocks, card text alignment, and navigation icons.',
-  '- Keep x coordinates increasing left-to-right, y increasing downward, Y-axis labels anchored with `textAnchor="end"`, and X-axis labels with `textAnchor="middle"` regardless of language.',
-  '- RTL mode may move the whole chart card or its title to the mirrored side, but the plot, curves, axes, and data direction stay LTR and unmirrored.',
-].join('\n');
-
-const SOLID_SURFACE_RULE = [
-  '## SOLID CARD & CONTAINER CONTRAST (mandatory)',
-  '- Every card, icon badge, chip, callout, chart panel, legend, tooltip, and container MUST use a SOLID or at least 0.88-opacity fill based on the active secondary theme color (`props.surfaceColor` / `props.secondaryColor`).',
-  '- Never render cards with `transparent`, near-transparent rgba(), or background-only gradients that let the stage show through. If a gradient is desired, start from the solid secondary/surface color and keep its final opacity at 0.88 or higher.',
-  '- Pair every surface with a subtle 1-2px border (`props.secondaryColor`, `props.accentColor`, or `props.textColor` at 25-45% opacity) and a soft shadow (for example `0 18px 48px rgba(0,0,0,0.28)` or a tinted glow) so it clearly separates from `props.bgColor`.',
-  '- Keep text and icons inside a card above WCAG contrast thresholds; darken/lighten the surface or switch to `props.textColor` instead of dropping text opacity below 0.8.',
-].join('\n');
-
-const MULTILINGUAL_TYPOGRAPHY_RULE = [
-  '## MULTILINGUAL TYPOGRAPHY & TEXT LAYOUT (mandatory)',
-  '- The composition already loads Cairo (Arabic + Latin) and the correct Noto Sans script font before rendering. Always inherit the shared font stack or explicitly use `\'Cairo\', \'Noto Sans\', \'Noto Sans Arabic\', system-ui, sans-serif`; never set a bare fallback such as `sans-serif` alone.',
-  '- Set text direction explicitly from props: `direction: props.isRtl ? "rtl" : "ltr"` and `textAlign: props.isRtl ? "right" : "left"` (use "center" only for centered hero or kinetic text).',
-  '- Use generous multiline spacing for every script: lineHeight 1.35-1.6 for body/cards and 1.2-1.35 for headlines; never go below 1.15.',
-  '- Allow text to wrap instead of shrinking below 26px, and keep horizontal padding plus `overflow: "visible"`/`maxWidth: "100%"` so Arabic diacritics and tall scripts never clip or overlap.',
-  '- For RTL languages prefer logical properties (`paddingInlineStart`, `paddingInlineEnd`, `marginInlineStart`, `marginInlineEnd`) over left/right.',
-  '- Never add Latin letter-spacing or word-spacing hacks inside Arabic, Indic, or CJK strings; keep `letterSpacing` at 0 for non-Latin body text.',
-].join('\n');
-
 const VISUAL_QUALITY_CONTRACT = [
-  LANGUAGE_NEUTRAL_VISUAL_RULE,
-  CONTINUOUS_VECTOR_RULE,
-  RTL_CHART_PROTECTION_RULE,
-  SOLID_SURFACE_RULE,
-  MULTILINGUAL_TYPOGRAPHY_RULE,
+  LAYOUT_VISUAL_QUALITY_CONTRACT,
+  ADAPTIVE_COLOR_RULE,
 ].join('\n\n');
 
 const IS_PROD = process.env.NODE_ENV === 'production';
@@ -1139,6 +1076,7 @@ const DEFAULT_BRAND_KIT: RenderBrandKit = {
   watermark: '@ZoeditStudio',
   watermarkEnabled: true,
   watermarkPosition: 'top-left',
+  watermarkSize: 100,
 };
 
 const BACKGROUND_PRESET_IDS = [
@@ -1282,6 +1220,9 @@ const CAPTION_ANIMATION_STYLE_VALUES = [
   'kinetic-typewriter',
 ] as const;
 const DEFAULT_CAPTION_BOTTOM_OFFSET = 20;
+const DEFAULT_CAPTION_SIZE = 100;
+const CAPTION_SIZE_MIN = 70;
+const CAPTION_SIZE_MAX = 150;
 const CAPTION_COLOR_SOURCES = [
   'background',
   'text',
@@ -1423,6 +1364,18 @@ function normalizeCaptionBottomOffset(
   return Math.min(40, Math.max(10, Math.round(numeric)));
 }
 
+function normalizeCaptionSize(
+  value: unknown,
+  fallback = DEFAULT_CAPTION_SIZE,
+): number {
+  const numeric = Number(value);
+  if (!Number.isFinite(numeric)) return fallback;
+  return Math.min(
+    CAPTION_SIZE_MAX,
+    Math.max(CAPTION_SIZE_MIN, Math.round(numeric)),
+  );
+}
+
 function parentWordsPerScreen(value: string): number | 'auto' {
   const numeric = Number.parseInt(value, 10);
   return Number.isFinite(numeric) && numeric >= 2 && numeric <= 5 ? numeric : 'auto';
@@ -1456,6 +1409,7 @@ const DEFAULT_STUDIO_SETTINGS: StudioSettings = {
   captionAnimationStyle: 'auto',
   captionColors: DEFAULT_CAPTION_COLORS,
   captionBottomOffset: DEFAULT_CAPTION_BOTTOM_OFFSET,
+  captionSize: DEFAULT_CAPTION_SIZE,
   wordsPerScreen: 'auto',
   captionsEnabled: true,
   respectSafeZone: true,
@@ -1521,6 +1475,12 @@ function normalizeWatermarkPosition(value: unknown): WatermarkPosition {
     : 'top-left';
 }
 
+function normalizeWatermarkSize(value: unknown, fallback = 100): number {
+  const numeric = Number(value);
+  if (!Number.isFinite(numeric)) return fallback;
+  return Math.min(150, Math.max(70, Math.round(numeric)));
+}
+
 function normalizeBrandKit(raw: unknown): RenderBrandKit {
   const record = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
   return {
@@ -1535,6 +1495,7 @@ function normalizeBrandKit(raw: unknown): RenderBrandKit {
         : DEFAULT_BRAND_KIT.watermark,
     watermarkEnabled: record.watermarkEnabled !== false,
     watermarkPosition: normalizeWatermarkPosition(record.watermarkPosition),
+    watermarkSize: normalizeWatermarkSize(record.watermarkSize),
   };
 }
 
@@ -1631,15 +1592,16 @@ function normalizeStudioSettings(raw: unknown): StudioSettings {
     ),
     captionColors: normalizeCaptionColors(record.captionColors, brandKit),
     captionBottomOffset: normalizeCaptionBottomOffset(record.captionBottomOffset),
+    captionSize: normalizeCaptionSize(record.captionSize),
     wordsPerScreen: normalizeWordsPerScreen(
       record.wordsPerScreen,
       DEFAULT_STUDIO_SETTINGS.wordsPerScreen,
     ),
     captionsEnabled: record.captionsEnabled !== false,
     respectSafeZone:
-      typeof record.respectSafeZone === 'boolean'
+      (typeof record.respectSafeZone === 'boolean'
         ? record.respectSafeZone
-        : normalizedAspectRatio === '9:16',
+        : normalizedAspectRatio === '9:16') && normalizedAspectRatio === '9:16',
     brandKit,
     sfxEnabled: record.sfxEnabled !== false,
     sfxVolume: clampNumber(record.sfxVolume, DEFAULT_STUDIO_SETTINGS.sfxVolume, 0, 1),
@@ -1755,15 +1717,16 @@ function normalizeProjectState(raw: unknown): ProjectStatePayload | null {
     ),
     captionColors: normalizeCaptionColors(record.captionColors, brandKit),
     captionBottomOffset: normalizeCaptionBottomOffset(record.captionBottomOffset),
+    captionSize: normalizeCaptionSize(record.captionSize),
     wordsPerScreen: normalizeWordsPerScreen(
       record.wordsPerScreen,
       DEFAULT_STUDIO_SETTINGS.wordsPerScreen,
     ),
     captionsEnabled: record.captionsEnabled !== false,
     respectSafeZone:
-      typeof record.respectSafeZone === 'boolean'
+      (typeof record.respectSafeZone === 'boolean'
         ? record.respectSafeZone
-        : projectAspectRatio === '9:16',
+        : projectAspectRatio === '9:16') && projectAspectRatio === '9:16',
     brandKit,
     sfxEnabled: record.sfxEnabled !== false,
     sfxVolume: clampNumber(record.sfxVolume, DEFAULT_STUDIO_SETTINGS.sfxVolume, 0, 1),
@@ -1806,6 +1769,7 @@ function saveProjectState(project: ProjectStatePayload): void {
   studioSettings.captionAnimationStyle = project.captionAnimationStyle;
   studioSettings.captionColors = project.captionColors;
   studioSettings.captionBottomOffset = project.captionBottomOffset;
+  studioSettings.captionSize = project.captionSize;
   studioSettings.wordsPerScreen = project.wordsPerScreen;
   studioSettings.captionsEnabled = project.captionsEnabled;
   studioSettings.respectSafeZone = project.respectSafeZone;
@@ -2283,6 +2247,7 @@ function buildSettingsResponse(req: Request, sessionId?: string) {
       captionAnimationStyle: studioSettings.captionAnimationStyle,
       captionColors: studioSettings.captionColors,
       captionBottomOffset: studioSettings.captionBottomOffset,
+      captionSize: studioSettings.captionSize,
       wordsPerScreen: studioSettings.wordsPerScreen,
       captionsEnabled: studioSettings.captionsEnabled,
       respectSafeZone: studioSettings.respectSafeZone,
@@ -2337,58 +2302,6 @@ function normalizeVisualType(raw: string): string {
   return VISUAL_TYPES.has(mapped) ? mapped : 'stat-number';
 }
 
-const SFX_CATALOG_IDS = new Set([
-  'whoosh-soft',
-  'whoosh-whip',
-  'pop-soft',
-  'click-subtle',
-  'slide',
-  'type-tick',
-  'toggle-soft',
-  'impact-soft',
-  // Legacy ids stay mapped to the clean CC0 assets for older saved projects.
-  'whoosh-fast',
-  'whoosh-deep',
-  'pop-bubble',
-  'pop-sharp',
-  'alert-warning',
-  'cash-register',
-  'typing-click',
-  'cinematic-hit',
-  'bass-drop',
-  'riser-build',
-]);
-
-const SFX_LIBRARY_IDS = Array.from(SFX_CATALOG_IDS);
-const SFX_LIBRARY_LIST = SFX_LIBRARY_IDS.join(', ');
-const SFX_LIBRARY_RULE = [
-  '## INSTALLED SOUND-EFFECTS LIBRARY (use it fully and contextually)',
-  `- No dedicated npm sound-effect package is currently installed; the complete local SFX library lives in public/sfx: ${SFX_LIBRARY_LIST}.`,
-  '- Inspect the installed SFX assets and choose the best-fitting sound for each concrete visual beat: object/card entrance, text reveal, typing, UI click/toggle, badge/pop, chart or number reveal, data tick, slide, impact, riser, cinematic hit, cash/coin accent, whoosh, and scene/mid-scene transitions.',
-  '- There is NO fixed cue count and NO required hardcoded subset: use as many distinct, well-paced cues as the scene genuinely needs, and choose any installed SFX id that fits the action.',
-  '- Layer natural, well-paced Foley around the action, but keep the mix uncluttered and never overpower narration.',
-  '- Keep only this negative rule: do NOT add unsolicited loud/cheesy victory chimes, achievement bells, or celebratory fanfares at the very end of the video unless the user prompt explicitly asks for one.',
-].join('\n');
-
-const FORBIDDEN_SFX_IDS = new Set(['ding-success', 'notification-chime']);
-
-const SFX_AUTO_MATCH: Record<string, string> = {
-  'title-hero': 'impact-soft',
-  'stat-number': 'pop-soft',
-  'comparison-box': 'whoosh-soft',
-  'bar-chart': 'click-subtle',
-  'line-chart': 'slide',
-  'circular-gauge': 'impact-soft',
-  'step-timeline': 'type-tick',
-  'notification-card': 'click-subtle',
-  'warning-card': 'impact-soft',
-  'editorial-quote': 'whoosh-soft',
-  'bullet-list': 'pop-soft',
-  cta: 'click-subtle',
-  custom: 'pop-soft',
-  'generative-scene': 'whoosh-soft',
-};
-
 function resolveSceneSfxSrc(
   selection: string | undefined,
   visualType: string
@@ -2415,12 +2328,15 @@ function buildFallbackScenes(
   topic: string,
   language: string,
   depth: string = 'analytical',
+  aspectRatio: string = '9:16',
 ): RenderScenePayload[] {
   const cleanTopic = topic.trim() || 'How AI is changing short-form video production';
   const focus = cleanTopic.replace(/^["'«»]+|["'«»]+$/g, '').slice(0, 72);
   const shortFocus = focus.split(/\s+/).slice(0, 7).join(' ');
   const makeId = () => `scene-${crypto.randomUUID().slice(0, 8)}`;
   const isEn = language === 'en';
+  const comparisonLayout: SceneLayout =
+    defaultSplitDirection(aspectRatio) === 'top-bottom' ? 'stacked' : 'split';
 
   const englishBase: RenderScenePayload[] = [
       {
@@ -2446,7 +2362,7 @@ function buildFallbackScenes(
         visualType: 'comparison-box',
         visualLabel: `${shortFocus}: effort vs. sequence`,
         visualValue: `Surface effort | Hidden sequence behind ${shortFocus}`,
-        layout: 'split',
+        layout: comparisonLayout,
         camera: 'pan-left',
         sfxId: 'none',
         showCharacter: false,
@@ -2553,7 +2469,7 @@ function buildFallbackScenes(
       visualType: 'comparison-box',
       visualLabel: `${shortFocus}: الجهد مقابل التسلسل`,
       visualValue: `جهد سطحي | تسلسل خفي في ${shortFocus}`,
-      layout: 'split',
+      layout: comparisonLayout,
       camera: 'pan-left',
       sfxId: 'none',
       showCharacter: false,
@@ -2681,7 +2597,7 @@ function buildFallbackScenes(
           visualType: 'comparison-box',
           visualLabel: 'Before vs after',
           visualValue: 'Change everything | Change one variable',
-          layout: 'split',
+          layout: comparisonLayout,
           camera: 'pan-right',
           sfxId: 'none',
           showCharacter: false,
@@ -2727,7 +2643,7 @@ function buildFallbackScenes(
           visualType: 'comparison-box',
           visualLabel: 'قبل وبعد',
           visualValue: 'غيّر كل شيء | غيّر متغيراً واحداً',
-          layout: 'split',
+          layout: comparisonLayout,
           camera: 'pan-right',
           sfxId: 'none',
           showCharacter: false,
@@ -2737,49 +2653,6 @@ function buildFallbackScenes(
 
   return [...base.slice(0, -1), ...deepExtras, base[base.length - 1]];
 }
-
-const SFX_PIVOTAL_TYPES = new Set([
-  'line-chart',
-  'bar-chart',
-  'circular-gauge',
-  'stat-number',
-  'warning-card',
-  'comparison-box',
-  'cta',
-]);
-
-const SFX_SOFT_MOOD =
-  /(هادئ|تأمل|سكون|صمت|حزين|حنين|ذكرى|دافئ|calm|soft|quiet|reflective|emotional|memory|gentle|intimate)/i;
-
-const SFX_BY_TYPE: Record<string, string> = {
-  'line-chart': 'slide',
-  'bar-chart': 'whoosh-soft',
-  'circular-gauge': 'impact-soft',
-  'stat-number': 'whoosh-soft',
-  'warning-card': 'impact-soft',
-  'comparison-box': 'whoosh-soft',
-  cta: 'click-subtle',
-};
-
-const SILENT_SFX_BY_TYPE: Record<string, string[]> = {
-  'title-hero': ['impact-soft', 'whoosh-soft', 'slide'],
-  'stat-number': ['pop-soft', 'click-subtle', 'whoosh-soft'],
-  'comparison-box': ['whoosh-soft', 'pop-soft', 'click-subtle'],
-  'bar-chart': ['click-subtle', 'type-tick', 'whoosh-soft'],
-  'line-chart': ['slide', 'whoosh-soft', 'impact-soft'],
-  'circular-gauge': ['impact-soft', 'slide', 'pop-soft'],
-  'step-timeline': ['type-tick', 'click-subtle', 'whoosh-soft'],
-  'notification-card': ['click-subtle', 'pop-soft', 'type-tick'],
-  'warning-card': ['impact-soft', 'whoosh-soft', 'slide'],
-  'editorial-quote': ['whoosh-soft', 'slide', 'click-subtle'],
-  'bullet-list': ['pop-soft', 'click-subtle', 'type-tick'],
-  cta: ['click-subtle', 'pop-soft', 'slide'],
-  custom: ['pop-soft', 'click-subtle', 'whoosh-soft'],
-  'custom-tsx': ['whoosh-soft', 'click-subtle', 'slide'],
-  'generative-scene': ['whoosh-soft', 'slide', 'pop-soft'],
-};
-
-const SILENT_SFX_CALM = ['whoosh-soft', 'slide', 'click-subtle'];
 
 type CurateSfxOptions = {
   voiceoverEnabled?: boolean;
@@ -3056,9 +2929,10 @@ function sceneSegmentCacheHash(
     creativeCodeMode: job.creativeCodeMode,
     scriptPacing: job.scriptPacing,
     captionAnimationStyle: job.captionAnimationStyle,
-    captionColors: job.captionColors,
-    captionBottomOffset: job.captionBottomOffset,
-    wordsPerScreen: job.wordsPerScreen,
+      captionColors: job.captionColors,
+      captionBottomOffset: job.captionBottomOffset,
+      captionSize: job.captionSize,
+      wordsPerScreen: job.wordsPerScreen,
     captionsEnabled: job.captionsEnabled,
     voiceoverEnabled: job.voiceoverEnabled,
     cleanBrollMode: job.cleanBrollMode,
@@ -3123,16 +2997,40 @@ function applyPromptOnlyPacing(
 
   const targetFrames = Math.max(1, Math.round(seconds * fps));
   const contentFrames = Math.max(scenes.length, targetFrames);
-  const baseFrames = Math.floor(contentFrames / scenes.length);
-  const remainder = contentFrames - baseFrames * scenes.length;
+  const weights = scenes.map((scene) => {
+    const weight = Number(scene.durationSec);
+    return Number.isFinite(weight) && weight > 0 ? weight : 1;
+  });
+  const totalWeight = weights.reduce((total, weight) => total + weight, 0) || scenes.length;
+  const exactFrames = weights.map((weight) => (contentFrames * weight) / totalWeight);
+  let frames = exactFrames.map((value) => Math.max(1, Math.floor(value)));
+  let assigned = frames.reduce((total, value) => total + value, 0);
+  const order = exactFrames
+    .map((value, index) => ({ index, fraction: value - Math.floor(value) }))
+    .sort((a, b) => b.fraction - a.fraction);
+  let cursor = 0;
+  while (assigned < contentFrames && order.length > 0) {
+    frames[order[cursor % order.length].index] += 1;
+    assigned += 1;
+    cursor += 1;
+  }
+  while (assigned > contentFrames && frames.length > 0) {
+    const largest = frames.reduce(
+      (best, value, index) => (value > frames[best] ? index : best),
+      0,
+    );
+    if (frames[largest] <= 1) break;
+    frames[largest] -= 1;
+    assigned -= 1;
+  }
 
   scenes.forEach((scene, index) => {
-    const frames = Math.max(1, baseFrames + (index < remainder ? 1 : 0));
+    const sceneFrames = frames[index] ?? 1;
     scene.audioSrc = undefined;
     scene.audioDataUrl = undefined;
     scene.audioDuration = undefined;
-    scene.durationInFrames = frames;
-    scene.durationSec = Number((frames / fps).toFixed(6));
+    scene.durationInFrames = sceneFrames;
+    scene.durationSec = Number((sceneFrames / fps).toFixed(6));
   });
 
   return targetFrames;
@@ -4348,6 +4246,7 @@ function projectFromVideoData(data: ParentVideoData): ProjectStatePayload | null
       typeof brand.watermark === 'string' ? brand.watermark.slice(0, 60) : DEFAULT_BRAND_KIT.watermark,
     watermarkEnabled: brand.watermark_enabled !== false,
     watermarkPosition: normalizeWatermarkPosition(brand.watermark_position),
+    watermarkSize: normalizeWatermarkSize(brand.watermark_size),
   };
 
   return {
@@ -4382,6 +4281,7 @@ function projectFromVideoData(data: ParentVideoData): ProjectStatePayload | null
     ),
     captionColors: normalizeCaptionColors(data.caption?.colors, brandKit),
     captionBottomOffset: normalizeCaptionBottomOffset(data.caption?.bottom_offset),
+    captionSize: normalizeCaptionSize(data.caption?.size),
     wordsPerScreen: normalizeWordsPerScreen(
       data.caption?.words_per_screen !== undefined
         ? String(data.caption.words_per_screen)
@@ -4390,9 +4290,9 @@ function projectFromVideoData(data: ParentVideoData): ProjectStatePayload | null
     ),
     captionsEnabled: data.caption?.enabled !== false,
     respectSafeZone:
-      typeof data.respect_safe_zone === 'boolean'
+      (typeof data.respect_safe_zone === 'boolean'
         ? data.respect_safe_zone
-        : aspectRatio === '9:16',
+        : aspectRatio === '9:16') && aspectRatio === '9:16',
     brandKit,
     sfxEnabled: data.sfx?.enabled !== false,
     sfxVolume: clampNumber(data.sfx?.volume, DEFAULT_STUDIO_SETTINGS.sfxVolume, 0, 1),
@@ -4434,6 +4334,7 @@ function buildProjectVideoData(project: ProjectStatePayload): ParentVideoData {
     captionAnimationStyle: project.captionAnimationStyle,
     captionColors: project.captionColors,
     captionBottomOffset: project.captionBottomOffset,
+    captionSize: project.captionSize,
     wordsPerScreen: project.wordsPerScreen,
     captionsEnabled: project.captionsEnabled,
     enable25D: false,
@@ -4887,6 +4788,7 @@ function buildParentScene(
             durationSec: scene.durationSec,
             elements,
             mode: voiceoverEnabled ? 'voiceover' : 'silent',
+            camera,
           })
         : []
     : [];
@@ -4982,7 +4884,7 @@ function buildParentVideoData(job: RenderJob, topicOverride?: string): ParentVid
     script_depth: job.scriptDepth,
     creative_code_mode: job.creativeCodeMode,
     script_pacing: job.scriptPacing,
-    respect_safe_zone: job.respectSafeZone,
+    respect_safe_zone: job.respectSafeZone && job.aspectRatio === '9:16',
     caption: {
       animation_style: parentCaptionStyle(job.captionAnimationStyle),
       words_per_screen: parentWordsPerScreen(job.wordsPerScreen),
@@ -4993,6 +4895,7 @@ function buildParentVideoData(job: RenderJob, topicOverride?: string): ParentVid
         highlight: job.captionColors.highlight,
       },
       bottom_offset: job.captionBottomOffset,
+      size: job.captionSize,
       enabled: job.captionsEnabled && job.voiceoverEnabled,
     },
     brand_kit: {
@@ -5010,6 +4913,7 @@ function buildParentVideoData(job: RenderJob, topicOverride?: string): ParentVid
       watermark: job.brandKit.watermark.slice(0, 60),
       watermark_enabled: job.brandKit.watermarkEnabled,
       watermark_position: job.brandKit.watermarkPosition,
+      watermark_size: job.brandKit.watermarkSize,
     },
     sfx: {
       enabled: job.sfxEnabled,
@@ -6430,353 +6334,6 @@ function rehydrateStudioSettingsFromSources(): void {
 }
 
 
-function isValidGeneratedComponentName(name: string): boolean {
-  return /^[A-Za-z_$][A-Za-z0-9_$]{2,64}$/.test(name);
-}
-
-function extractGeneratedTsxCode(raw: string): string {
-  if (!raw) return '';
-  const fenced = raw.match(/```(?:tsx|ts|typescript|jsx)?\s*([\s\S]*?)```/i);
-  let code = fenced ? fenced[1] : raw;
-  const start = code.search(/(^|\n)\s*(import|export)\b/);
-  if (start >= 0) code = code.slice(start);
-  return code.replace(/```/g, '').trim();
-}
-
-const CORE_GENERATED_IMPORTS = new Set(['react', 'remotion']);
-const INTERNAL_GENERATED_IMPORTS = new Set([
-  '../components/Stickman',
-  '../components/SilhouetteActor',
-  '../../src/components/SilhouetteActor',
-  '../components/SmartIcon',
-  '../../src/components/SmartIcon',
-  '../components/SceneSfx',
-  '../../src/components/SceneSfx',
-  '../components/Depth25D',
-  '../../src/components/Depth25D',
-  './index',
-  './types',
-]);
-
-interface GeneratedSourceSanitizeOptions {
-  allowInternalComponents?: boolean;
-  allowHostAssets?: boolean;
-}
-
-function isAllowedGeneratedImport(
-  source: string,
-  options: GeneratedSourceSanitizeOptions = {},
-): boolean {
-  if (CORE_GENERATED_IMPORTS.has(source)) return true;
-  return options.allowInternalComponents === true && INTERNAL_GENERATED_IMPORTS.has(source);
-}
-
-function splitTopLevelArguments(value: string): string[] {
-  const parts: string[] = [];
-  let current = '';
-  let depth = 0;
-  let quote: string | null = null;
-  let escaped = false;
-  for (const character of value) {
-    if (escaped) {
-      current += character;
-      escaped = false;
-      continue;
-    }
-    if (character === '\\') {
-      current += character;
-      escaped = true;
-      continue;
-    }
-    if (quote) {
-      current += character;
-      if (character === quote) quote = null;
-      continue;
-    }
-    if (character === '"' || character === "'" || character === '`') {
-      quote = character;
-      current += character;
-      continue;
-    }
-    if (character === '(' || character === '[' || character === '{') {
-      depth += 1;
-      current += character;
-      continue;
-    }
-    if (character === ')' || character === ']' || character === '}') {
-      depth = Math.max(0, depth - 1);
-      current += character;
-      continue;
-    }
-    if (character === ',' && depth === 0) {
-      parts.push(current.trim());
-      current = '';
-      continue;
-    }
-    current += character;
-  }
-  if (current.trim()) parts.push(current.trim());
-  return parts;
-}
-
-function extractCallBodies(code: string, functionName: string): string[] {
-  const calls: string[] = [];
-  let searchFrom = 0;
-  while (searchFrom < code.length) {
-    const nameIndex = code.indexOf(functionName, searchFrom);
-    if (nameIndex < 0) break;
-    const before = nameIndex === 0 ? '' : code[nameIndex - 1];
-    const after = code[nameIndex + functionName.length] || '';
-    if ((before && /[A-Za-z0-9_$]/.test(before)) || (after && /[A-Za-z0-9_$]/.test(after))) {
-      searchFrom = nameIndex + functionName.length;
-      continue;
-    }
-    let openIndex = nameIndex + functionName.length;
-    while (openIndex < code.length && /\s/.test(code[openIndex])) openIndex += 1;
-    if (code[openIndex] !== '(') {
-      searchFrom = nameIndex + functionName.length;
-      continue;
-    }
-    let depth = 0;
-    let quote: string | null = null;
-    let escaped = false;
-    let closeIndex = -1;
-    for (let index = openIndex; index < code.length; index += 1) {
-      const character = code[index];
-      if (escaped) {
-        escaped = false;
-        continue;
-      }
-      if (character === '\\') {
-        escaped = true;
-        continue;
-      }
-      if (quote) {
-        if (character === quote) quote = null;
-        continue;
-      }
-      if (character === '"' || character === "'" || character === '`') {
-        quote = character;
-        continue;
-      }
-      if (character === '(') depth += 1;
-      if (character === ')') {
-        depth -= 1;
-        if (depth === 0) {
-          closeIndex = index;
-          break;
-        }
-      }
-    }
-    if (closeIndex < 0) break;
-    calls.push(code.slice(openIndex + 1, closeIndex));
-    searchFrom = closeIndex + 1;
-  }
-  return calls;
-}
-
-function parseNumericArrayLiteral(value: string): number[] | null {
-  const trimmed = value.trim();
-  if (!trimmed.startsWith('[') || !trimmed.endsWith(']')) return null;
-  const items = splitTopLevelArguments(trimmed.slice(1, -1));
-  if (items.length === 0) return [];
-  const numbers: number[] = [];
-  for (const item of items) {
-    if (!/^[-+]?(?:\d+\.?\d*|\.\d+)$/.test(item.trim())) return null;
-    numbers.push(Number(item));
-  }
-  return numbers;
-}
-
-function parseArrayLiteralLength(value: string): number | null {
-  const trimmed = value.trim();
-  if (!trimmed.startsWith('[') || !trimmed.endsWith(']')) return null;
-  return splitTopLevelArguments(trimmed.slice(1, -1)).length;
-}
-
-function auditInterpolateCalls(code: string): string[] {
-  const errors: string[] = [];
-  for (const body of extractCallBodies(code, 'interpolate')) {
-    const args = splitTopLevelArguments(body);
-    if (args.length < 3) {
-      errors.push('interpolate() requires input, inputRange, and outputRange arguments');
-      continue;
-    }
-    const inputRange = parseNumericArrayLiteral(args[1]);
-    if (inputRange) {
-      if (inputRange.length < 2) {
-        errors.push('interpolate() inputRange must contain at least two values');
-      }
-      for (let index = 1; index < inputRange.length; index += 1) {
-        if (!(inputRange[index] > inputRange[index - 1])) {
-          errors.push(
-            `interpolate() inputRange must be strictly increasing (found ${inputRange.join(', ')})`,
-          );
-          break;
-        }
-      }
-    }
-    const outputLength = parseArrayLiteralLength(args[2]);
-    if (inputRange && outputLength !== null && inputRange.length !== outputLength) {
-      errors.push(
-        `interpolate() inputRange/outputRange length mismatch (${inputRange.length} vs ${outputLength})`,
-      );
-    }
-    if (
-      !/extrapolateLeft\s*:\s*['"]clamp['"]/.test(body) ||
-      !/extrapolateRight\s*:\s*['"]clamp['"]/.test(body)
-    ) {
-      errors.push(
-        'interpolate() must pass { extrapolateLeft: "clamp", extrapolateRight: "clamp" }',
-      );
-    }
-  }
-  return errors;
-}
-
-function auditStrictOfflineSource(
-  code: string,
-  options: GeneratedSourceSanitizeOptions = {},
-): string[] {
-  const errors: string[] = [];
-  const external = code.match(/\b(?:https?|wss?):\/\/[^\s"'`)>]+/gi) ?? [];
-  for (const url of new Set(external)) {
-    errors.push(`blocked external URL: ${url.slice(0, 120)}`);
-  }
-  const protocolRelative =
-    code.match(/(?:^|[\s"'`(=])\/\/[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?:[/:?#][^\s"'`)>]*)?/g) ?? [];
-  for (const url of new Set(protocolRelative)) {
-    errors.push(`blocked external URL: ${url.trim().slice(0, 120)}`);
-  }
-  if (options.allowHostAssets !== true) {
-    if (/<(?:img|Img|video|audio)\b/i.test(code)) {
-      errors.push('blocked media element: use inline <svg> instead');
-    }
-    if (/\bstaticFile\s*\(/i.test(code)) {
-      errors.push('blocked staticFile(): generated scenes must be fully offline');
-    }
-    if (/\burl\s*\(/i.test(code)) {
-      errors.push('blocked CSS url(): generated scenes must be fully offline');
-    }
-    if (/\bdata:image\//i.test(code)) {
-      errors.push('blocked inline data:image asset');
-    }
-  }
-  errors.push(...auditInterpolateCalls(code));
-  return errors;
-}
-
-function auditGeneratedAssetReferences(code: string): string[] {
-  const errors: string[] = [];
-  const allowedNamespace =
-    /https?:\/\/www\.w3\.org\/[^\s"'`)>]+/gi;
-  const withoutNamespaces = code.replace(allowedNamespace, '');
-  const externalUrls = withoutNamespaces.match(/(?:https?:)?\/\/[^\s"'`)>]+/gi) ?? [];
-  for (const url of new Set(externalUrls)) {
-    errors.push(`blocked external URL: ${url.slice(0, 120)}`);
-  }
-  if (/\bdata:image\//i.test(withoutNamespaces)) {
-    errors.push('blocked inline data:image asset');
-  }
-  const staticFilePattern = /staticFile\(\s*(['"`])([^'"`]+)\1\s*\)/g;
-  let match: RegExpExecArray | null;
-  while ((match = staticFilePattern.exec(code)) !== null) {
-    const assetPath = match[2].trim();
-    const isUserAsset = /^user-assets\/[a-f0-9-]{36}\.(?:png|jpg|webp|svg)$/i.test(
-      assetPath,
-    );
-    const isLocalSfx = /^sfx\/[A-Za-z0-9._-]+\.(?:wav|mp3|ogg)$/i.test(assetPath);
-    if (!isUserAsset && !isLocalSfx) {
-      errors.push(`blocked static asset path: ${assetPath.slice(0, 120)}`);
-    }
-  }
-  return errors;
-}
-
-function sanitizeGeneratedTsx(
-  rawCode: string,
-  componentName: string,
-  options: GeneratedSourceSanitizeOptions = {},
-): { ok: boolean; code: string; errors: string[] } {
-  const code = extractGeneratedTsxCode(rawCode);
-  const errors: string[] = [];
-  if (!code) {
-    return { ok: false, code: '', errors: ['empty generated source'] };
-  }
-  if (code.length > 140000) {
-    errors.push('generated source is too large');
-  }
-
-  const importSources: string[] = [];
-  const fromPattern = /\bfrom\s+['"]([^'"]+)['"]/g;
-  const sideEffectPattern = /(?:^|\n)\s*import\s+['"]([^'"]+)['"]/g;
-  for (const pattern of [fromPattern, sideEffectPattern]) {
-    let match: RegExpExecArray | null;
-    while ((match = pattern.exec(code)) !== null) {
-      importSources.push(match[1]);
-    }
-  }
-  for (const source of importSources) {
-    if (!isAllowedGeneratedImport(source, options)) {
-      errors.push(`blocked import source: ${source}`);
-    }
-  }
-
-  const withoutComments = code
-    .replace(/\/\*[\s\S]*?\*\//g, '')
-    .replace(/(^|[^:])\/\/.*$/gm, '$1');
-
-  const blockedPatterns: Array<{ label: string; pattern: RegExp }> = [
-    { label: 'require()', pattern: /\brequire\s*\(/ },
-    { label: 'dynamic import()', pattern: /\bimport\s*\(/ },
-    { label: 'eval()', pattern: /\beval\s*\(/ },
-    { label: 'Function()', pattern: /\bFunction\s*\(/ },
-    { label: 'new Function', pattern: /\bnew\s+Function\b/ },
-    { label: 'fetch()', pattern: /\bfetch\s*\(/ },
-    { label: 'XMLHttpRequest', pattern: /\bXMLHttpRequest\b/ },
-    { label: 'WebSocket', pattern: /\bWebSocket\b/ },
-    { label: 'child_process', pattern: /\bchild_process\b/ },
-    { label: 'vm module', pattern: /\bvm\s*\./ },
-    { label: 'process', pattern: /\bprocess\s*\./ },
-    { label: 'fs module', pattern: /\bfs\s*\./ },
-    { label: 'path module', pattern: /\bpath\s*\./ },
-    { label: 'os module', pattern: /\bos\s*\./ },
-    { label: 'net module', pattern: /\bnet\s*\./ },
-    { label: 'http module', pattern: /\bhttps?\s*\./ },
-    { label: 'import.meta', pattern: /\bimport\s*\.\s*meta\b/ },
-    { label: 'global object', pattern: /\b(?:globalThis|global)\b/ },
-    { label: 'Buffer', pattern: /\bBuffer\b/ },
-    { label: 'EventSource', pattern: /\bEventSource\b/ },
-    { label: 'sendBeacon', pattern: /\bsendBeacon\b/ },
-    { label: 'Worker', pattern: /\bWorker\b/ },
-    { label: 'window global', pattern: /\bwindow\s*[.\[]/ },
-    { label: 'document global', pattern: /\bdocument\s*[.\[]/ },
-    { label: 'navigator global', pattern: /\bnavigator\s*[.\[]/ },
-    { label: 'self global', pattern: /\bself\s*[.\[]/ },
-    { label: 'bracket-access danger', pattern: /\[\s*['"](?:fetch|XMLHttpRequest|WebSocket|EventSource|process|require|fs|child_process|vm|http|https|net|os)['"]\s*\]/ },
-    { label: 'DOM media network', pattern: /\bnew\s+(?:Image|Audio)\b/ },
-    { label: 'dangerous HTML', pattern: /\bdangerouslySetInnerHTML\b/ },
-  ];
-  for (const entry of blockedPatterns) {
-    if (entry.pattern.test(withoutComments)) {
-      errors.push(`blocked token: ${entry.label}`);
-    }
-  }
-  errors.push(...auditGeneratedAssetReferences(withoutComments));
-  errors.push(...auditStrictOfflineSource(withoutComments, options));
-
-  if (!isValidGeneratedComponentName(componentName)) {
-    errors.push('invalid component name');
-  }
-  const exportPattern = new RegExp(
-    `\\bexport\\s+(?:const|function|class)\\s+${componentName.replace(/[$]/g, '\\$')}\\b`,
-  );
-  if (!exportPattern.test(code)) {
-    errors.push(`missing named export ${componentName}`);
-  }
-
-  return { ok: errors.length === 0, code, errors };
-}
 
 function syncGeneratedRegistry(): string[] {
   fs.mkdirSync(GENERATED_DIR, { recursive: true });
@@ -6801,10 +6358,18 @@ function syncGeneratedRegistry(): string[] {
     ...importLines,
     '',
     'export type GeneratedSceneProps = {',
+    '  primaryColor: string;',
+    '  primaryOnColor: string;',
     '  accentColor: string;',
+    '  accentOnColor: string;',
+    '  accentOnSurfaceColor: string;',
     '  secondaryColor: string;',
+    '  secondaryOnColor: string;',
     '  surfaceColor: string;',
+    '  surfaceOnColor: string;',
     '  surfaceAltColor: string;',
+    '  surfaceAltOnColor: string;',
+    '  surfaceBorderColor: string;',
     '  bgColor: string;',
     '  textColor: string;',
     '  mutedColor: string;',
@@ -6889,13 +6454,17 @@ function cleanGeneratedTsxCache(): string[] {
 function sanitizeGeneratedSfxFiles(): string[] {
   fs.mkdirSync(GENERATED_DIR, { recursive: true });
   const changed: string[] = [];
+  const forbiddenPattern = new RegExp(
+    `(?:${Array.from(FORBIDDEN_SFX_IDS).join('|')}|achievement-bell|success-fanfare)`,
+    'i',
+  );
   for (const entry of fs.readdirSync(GENERATED_DIR, { withFileTypes: true })) {
     if (!entry.isFile() || !entry.name.endsWith('.tsx')) continue;
     const file = path.join(GENERATED_DIR, entry.name);
     const source = fs.readFileSync(file, 'utf8');
     const sanitizedLines: string[] = [];
     for (const line of source.split('\n')) {
-      if (/ding-success|notification-chime|achievement-bell|success-fanfare/i.test(line)) continue;
+      if (forbiddenPattern.test(line)) continue;
       if (/<SceneSfx\b/.test(line)) {
         sanitizedLines.push(
           line
@@ -7012,7 +6581,9 @@ function validateTweakSceneSources(job: RenderJob, onlyIndex?: number): string[]
       errors.push(`${name}: missing generated scene file`);
       continue;
     }
-    const sanitized = sanitizeGeneratedTsx(source, name);
+    const sanitized = sanitizeGeneratedTsx(source, name, {
+      allowInternalComponents: true,
+    });
     if (!sanitized.ok) {
       errors.push(`${name}: ${sanitized.errors.slice(0, 4).join(' | ')}`);
     }
@@ -7064,12 +6635,15 @@ function generatedTypeScriptErrors(output: string): string {
     .join('\n');
 }
 
-function buildLocalCustomSceneSource(componentName: string): string {
+function buildLocalCustomSceneSource(
+  componentName: string,
+  options: { cleanBrollMode?: boolean } = {},
+): string {
   const variant = Array.from(componentName).reduce(
     (sum, character) => sum + character.charCodeAt(0),
     0,
   );
-  return buildFallbackSceneSource(componentName, variant);
+  return buildFallbackSceneSource(componentName, variant, options);
 }
 
 async function requestCustomSceneCode(options: {
@@ -7082,6 +6656,8 @@ async function requestCustomSceneCode(options: {
   wcagPrompt?: string;
   previousCode?: string;
   compilerErrors?: string;
+  targetFilePath?: string;
+  selfHeal?: boolean;
   userAssets?: UserAssetPayload[];
   masterPrompt?: string;
   artDirection?: string;
@@ -7091,18 +6667,39 @@ async function requestCustomSceneCode(options: {
   const { scene, componentName, scriptLanguage, aspectRatio, attempts, keys } =
     options;
   const languageMeta = getVideoLanguage(scriptLanguage);
+  const localMapPrompt = buildLocalMapDatasetPrompt(
+    [
+      options.masterPrompt,
+      scene.title,
+      scene.narration,
+      scene.customCodeBrief,
+      scene.visualPrompt,
+      (scene.visualKeywords || []).join(' '),
+    ]
+      .filter((value): value is string => Boolean(value && value.trim()))
+      .join(' '),
+  );
   const systemPrompt = [
     'You are a senior Remotion + React engineer writing a single self-contained TSX scene component.',
     'Return ONLY the complete TSX module. No markdown fences, no commentary.',
     STRICT_OFFLINE_SCENE_CONTRACT,
+    VALIDATOR_ENFORCED_RULES,
     'If a Previous attempt and Compiler errors are supplied, fix ONLY the exact reported error(s) in that existing code, preserve all unrelated working parts, and return the complete corrected TSX module. Never switch to a banned import, asset, or offline-rule violation.',
-    'Only import from "react" and "remotion". Declare the Props type inline; never import a shared type or internal component.',
+    ...(options.selfHeal && options.targetFilePath
+      ? [
+          `SELF-HEAL TARGET: overwrite exactly ${options.targetFilePath} with the complete corrected module. Do not create, rename, or edit any other scene file. After overwriting, re-run \`npx tsc --noEmit\`; the host sanitizer runs automatically on that exact file before validation. Then stop.`,
+        ]
+      : []),
+    buildSceneImportRule(),
+    buildInstalledLibrariesPrompt(),
+    HIGH_CRAFT_2D_MOTION_PROMPT,
+    ...(localMapPrompt ? [localMapPrompt, ''] : []),
     'The file must export exactly one named component: ' + componentName + '.',
     'Use this exact Props shape:',
-    'type Props = { accentColor: string; secondaryColor: string; surfaceColor: string; surfaceAltColor: string; bgColor: string; textColor: string; mutedColor: string; characterBody: string; characterFace: string; characterAccent: string; characterShadow: string; isRtl: boolean; language: string; title?: string; text?: string; keywords?: string[]; data?: Record<string, unknown>; durationInFrames: number; showCharacter?: boolean; };',
+    'type Props = { primaryColor: string; primaryOnColor: string; accentColor: string; accentOnColor: string; accentOnSurfaceColor: string; secondaryColor: string; secondaryOnColor: string; surfaceColor: string; surfaceOnColor: string; surfaceAltColor: string; surfaceAltOnColor: string; surfaceBorderColor: string; bgColor: string; textColor: string; mutedColor: string; characterBody: string; characterFace: string; characterAccent: string; characterShadow: string; isRtl: boolean; language: string; title?: string; text?: string; keywords?: string[]; data?: Record<string, unknown>; durationInFrames: number; showCharacter?: boolean; };',
     'Animate continuously across the entire durationInFrames with useCurrentFrame(), useVideoConfig(), spring(), and interpolate(). Never leave a static frame.',
     'The composition owns the voiceover and SFX. Never render or import any SFX component.',
-    'Draw every icon, symbol, device, clock, map, and human figure as a clean inline <svg>. Never import an icon, animation, map, or character library.',
+    'Use the dynamically discovered installed libraries above for icons, maps, charts, shapes, animation, typography, and data, and the internal StickmanRig for human action or workout. Draw only capabilities that no installed library covers.',
     ...(options.masterPrompt
       ? [
           '',
@@ -7117,8 +6714,16 @@ async function requestCustomSceneCode(options: {
       : 'Make this scene visually distinct from the other scenes; never reuse a generic card skeleton.',
     'Do NOT default to progress-bar, checklist, or KPI-card filler. A progress bar is allowed only when it represents a genuinely quantitative value in the master prompt; otherwise build a topic-specific metaphor, diagram, data sculpture, or product stage.',
     VISUAL_QUALITY_CONTRACT,
-    'Strictly apply accentColor, secondaryColor, surfaceColor, surfaceAltColor, and bgColor. Respect isRtl for text direction and composition.',
+    STRICT_CENTERING_RULES,
+    buildSplitScreenRules({
+      aspectRatio,
+      userPrompt: options.masterPrompt,
+    }),
+    'Strictly apply the brand anchors (bgColor, primaryColor, accentColor) and the pre-derived surface tokens (surfaceColor, surfaceAltColor, surfaceBorderColor). Use surfaceOnColor, surfaceAltOnColor, accentOnColor, primaryOnColor, and accentOnSurfaceColor for foregrounds on fills. Respect isRtl for text direction and composition.',
     `Write every visible label in ${languageMeta.name} (${languageMeta.native}), direction ${languageMeta.dir.toUpperCase()}; never leave English placeholders such as TIME or VALUE when the video language is not English.`,
+    languageMeta.code === 'en'
+      ? 'The video language is English: every visible label and caption must be English. Never emit Arabic text anywhere in the scene.'
+      : `The video language is ${languageMeta.name}: never emit Arabic copy unless ${languageMeta.name} is Arabic, and never emit English placeholders.`,
     `Primary aspect ratio: ${aspectRatio}. Optimize density, visual scale, and hierarchy for this ratio first.`,
     'Use useVideoConfig() to stay responsive across every aspect ratio: const { width, height } = useVideoConfig(); const isLandscape = width > height; const isSquare = width === height; const isPortrait = height > width. Never hardcode a single frame size.',
     'Build layouts with relative units (%, flex, minHeight: 0, overflow: hidden) instead of fixed pixel offsets so the scene cannot overflow when the aspect ratio changes before export.',
@@ -7171,6 +6776,7 @@ async function generateAndValidateCustomScene(options: {
   artDirection?: string;
   sceneIndex?: number;
   sceneCount?: number;
+  cleanBrollMode?: boolean;
 }): Promise<{ ok: boolean; source: 'ai' | 'library-template' | 'none'; errors: string[] }> {
   let previousCode = '';
   let compilerErrors = '';
@@ -7181,7 +6787,9 @@ async function generateAndValidateCustomScene(options: {
       compilerErrors: compilerErrors || undefined,
     });
     if (!aiCode) break;
-    const written = writeGeneratedComponentFile(options.componentName, aiCode);
+    const written = writeGeneratedComponentFile(options.componentName, aiCode, {
+      allowInternalComponents: true,
+    });
     if (written.ok) {
       const check = await runRootTypeScriptCheck();
       const generatedErrors = generatedTypeScriptErrors(check.output);
@@ -7197,7 +6805,9 @@ async function generateAndValidateCustomScene(options: {
     removeGeneratedComponentFile(options.componentName);
   }
 
-  const localSource = buildLocalCustomSceneSource(options.componentName);
+  const localSource = buildLocalCustomSceneSource(options.componentName, {
+    cleanBrollMode: options.cleanBrollMode === true,
+  });
   const localWritten = writeGeneratedComponentFile(
     options.componentName,
     localSource,
@@ -7404,30 +7014,7 @@ function pickSmartEditTsx(record: Record<string, unknown>): string {
   return '';
 }
 
-type ExportTargetDuration =
-  | '3'
-  | '5'
-  | '8'
-  | '12'
-  | '15'
-  | '30'
-  | '45'
-  | '60'
-  | '90'
-  | 'auto';
-
-const EXPORT_TARGET_DURATIONS: readonly ExportTargetDuration[] = [
-  '3',
-  '5',
-  '8',
-  '12',
-  '15',
-  '30',
-  '45',
-  '60',
-  '90',
-  'auto',
-];
+type ExportTargetDuration = `${number}` | 'auto';
 
 const PROMPT_ONLY_SINGLE_SCENE_MAX_SECONDS = 8;
 const PROMPT_ONLY_TWO_SCENE_MAX_SECONDS = 15;
@@ -7484,9 +7071,12 @@ function cancelActiveExport(reason: string): string | null {
 }
 
 function normalizeTargetDuration(value: unknown): ExportTargetDuration {
-  return EXPORT_TARGET_DURATIONS.includes(value as ExportTargetDuration)
-    ? (value as ExportTargetDuration)
-    : 'auto';
+  if (value === 'auto') return 'auto';
+  const numeric = Number(value);
+  if (Number.isFinite(numeric) && numeric > 0) {
+    return String(Math.min(600, Math.max(1, Math.round(numeric)))) as ExportTargetDuration;
+  }
+  return 'auto';
 }
 
 function exportSceneCount(
@@ -7509,6 +7099,10 @@ function exportSceneCount(
   if (targetDuration === '45') return 8;
   if (targetDuration === '60') return 10;
   if (targetDuration === '90') return 14;
+  const seconds = Number(targetDuration);
+  if (Number.isFinite(seconds) && seconds > 0) {
+    return Math.min(16, Math.max(1, Math.round(seconds / 6)));
+  }
   const words = prompt.trim().split(/\s+/).filter(Boolean).length;
   return Math.min(16, Math.max(5, Math.ceil(words / 16)));
 }
@@ -7717,6 +7311,82 @@ function buildExportScenePlan(
   });
 }
 
+const EXPLICIT_SCENE_MARKER_PATTERN =
+  /(^|[\n\r]|[.,;:!?]\s+)(?:SCENE|SHOT|BEAT|Scene|Shot|Beat|المشهد|مشهد)\s*#?\s*(\d{1,2})(?=\s|[:：\-–—),;]|\.(?!\w)|$)/giu;
+
+function extractExplicitSceneBeats(prompt: string): string[] {
+  const text = prompt.replace(/\r/g, "\n");
+  const matches = Array.from(text.matchAll(EXPLICIT_SCENE_MARKER_PATTERN));
+  if (matches.length < 2) return [];
+  const beats: string[] = [];
+  for (let index = 0; index < matches.length; index += 1) {
+    const match = matches[index];
+    const start = (match.index ?? 0) + match[0].length;
+    const end =
+      index + 1 < matches.length
+        ? (matches[index + 1].index ?? text.length)
+        : text.length;
+    const segment = text
+      .slice(start, end)
+      .replace(/^[\s:：\-–—.,;)]+/, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (/[\p{L}\p{N}]/u.test(segment)) beats.push(segment);
+  }
+  return beats;
+}
+
+function explicitBeatSeconds(beat: string): number | null {
+  const keyed = beat.match(
+    /(?:duration|durationSeconds|length|المدة|مدة)\s*[:=]?\s*(\d+(?:\.\d+)?)\s*(?:s\b|sec\b|seconds?\b|ثانية|ثواني|ثوان|ث)/iu,
+  );
+  if (keyed) {
+    const value = Number(keyed[1]);
+    if (Number.isFinite(value) && value > 0) return value;
+  }
+  const english = beat.match(/(\d+(?:\.\d+)?)\s*(?:s\b|sec\b|secs\b|seconds?\b)/iu);
+  if (english) {
+    const value = Number(english[1]);
+    if (Number.isFinite(value) && value > 0) return value;
+  }
+  const arabic = beat.match(
+    /(\d+(?:\.\d+)?)\s*(?:ثانية|ثواني|ثوان|ث)(?![\u0600-\u06FF])/u,
+  );
+  if (arabic) {
+    const value = Number(arabic[1]);
+    if (Number.isFinite(value) && value > 0) return value;
+  }
+  return null;
+}
+
+function buildExplicitScenePlan(
+  beats: string[],
+  targetDuration: ExportTargetDuration,
+): Array<{ title: string; narration: string; durationSec: number }> {
+  const targetSeconds =
+    targetDuration === "auto" ? null : Number(targetDuration);
+  const weights = beats.map((beat) => {
+    const seconds = explicitBeatSeconds(beat);
+    if (seconds !== null) return seconds;
+    const words = beat.split(/\s+/).filter(Boolean).length;
+    return Math.max(1.5, Number((words * 0.42 + 0.6).toFixed(2)));
+  });
+  const totalWeight = weights.reduce((total, weight) => total + weight, 0) || beats.length;
+  const usedTitles = new Set<string>();
+  return beats.map((narration, index) => {
+    const weight = weights[index] ?? 1;
+    const durationSec =
+      targetSeconds !== null && Number.isFinite(targetSeconds) && targetSeconds > 0
+        ? Number(((targetSeconds * weight) / totalWeight).toFixed(3))
+        : Number(weight.toFixed(2));
+    return {
+      title: sceneTitleFromNarration(narration, index, usedTitles),
+      narration,
+      durationSec,
+    };
+  });
+}
+
 function exportSfxId(index: number): string {
   const catalog = [
     'whoosh-soft',
@@ -7742,13 +7412,18 @@ function buildExportScenes(options: {
     options.voiceoverEnabled && options.spokenScript?.trim()
       ? options.spokenScript.trim()
       : '';
+  const explicitBeats = scriptForVoiceover
+    ? []
+    : extractExplicitSceneBeats(options.prompt);
   const plan = scriptForVoiceover
     ? buildVoiceoverScenePlan(scriptForVoiceover)
-    : buildExportScenePlan(
-        options.prompt,
-        options.targetDuration,
-        options.voiceoverEnabled,
-      );
+    : explicitBeats.length >= 2
+      ? buildExplicitScenePlan(explicitBeats, options.targetDuration)
+      : buildExportScenePlan(
+          options.prompt,
+          options.targetDuration,
+          options.voiceoverEnabled,
+        );
 
   return plan.map((item, index) => {
     const keyPhrase = item.title
@@ -7807,6 +7482,7 @@ function syncExportProject(job: RenderJob): void {
       captionAnimationStyle: job.captionAnimationStyle,
       captionColors: job.captionColors,
       captionBottomOffset: job.captionBottomOffset,
+      captionSize: job.captionSize,
       wordsPerScreen: job.wordsPerScreen,
       captionsEnabled: job.captionsEnabled,
       respectSafeZone: job.respectSafeZone,
@@ -7845,8 +7521,8 @@ function buildFallbackLayoutMarkup(variantIndex: number): string {
           const itemEnter = spring({ frame: frame - index * 14 - 6, fps, config: { damping: 16, mass: 0.6, stiffness: 120 } });
           const done = progress > (index + 1) / (keywords.length + 1);
           return (
-            <div key={word + index} style={{ display: "flex", alignItems: "center", gap: 18, padding: "20px 24px", borderRadius: 22, background: props.surfaceColor, border: "1.5px solid " + (done ? props.accentColor + "aa" : props.secondaryColor + "88"), boxShadow: "0 18px 48px rgba(0,0,0,0.28)", opacity: itemEnter, transform: "translateY(" + (1 - itemEnter) * 28 + "px)" }}>
-              <div style={{ width: 46, height: 46, borderRadius: 14, border: "2px solid " + (done ? props.accentColor : props.mutedColor + "55"), display: "flex", alignItems: "center", justifyContent: "center", background: done ? props.accentColor + "33" : props.surfaceAltColor, color: props.accentColor, fontSize: 24, fontWeight: 900 }}>{done ? "✓" : ""}</div>
+            <div key={word + index} style={{ display: "flex", alignItems: "center", gap: 18, padding: "20px 24px", borderRadius: 22, background: props.surfaceColor, border: "1.5px solid " + props.surfaceBorderColor, boxShadow: "0 18px 48px rgba(0,0,0,0.28)", opacity: itemEnter, transform: "translateY(" + (1 - itemEnter) * 28 + "px)" }}>
+              <div style={{ width: 46, height: 46, borderRadius: 14, border: "2px solid " + (done ? props.accentOnSurfaceColor : props.mutedColor + "55"), display: "flex", alignItems: "center", justifyContent: "center", background: done ? props.accentColor : props.surfaceAltColor, color: done ? props.accentOnColor : props.accentOnSurfaceColor, fontSize: 24, fontWeight: 900 }}>{done ? "✓" : ""}</div>
               <div style={{ flex: 1, fontSize: 28, fontWeight: 700, color: props.textColor }}>{word}</div>
               <div style={{ fontSize: 20, fontWeight: 700, color: props.mutedColor }}>{done ? "100%" : "..."}</div>
             </div>
@@ -7866,10 +7542,10 @@ function buildFallbackLayoutMarkup(variantIndex: number): string {
         {keywords.map((word, index) => {
           const value = Math.max(0.08, Math.min(1, progress * ((index + 1) / keywords.length)));
           return (
-            <div key={word + index} style={{ display: "flex", flexDirection: "column", gap: 10, padding: "18px 22px", borderRadius: 22, background: props.surfaceColor, border: "1.5px solid " + props.secondaryColor + "88", boxShadow: "0 18px 48px rgba(0,0,0,0.28)" }}>
+            <div key={word + index} style={{ display: "flex", flexDirection: "column", gap: 10, padding: "18px 22px", borderRadius: 22, background: props.surfaceColor, border: "1.5px solid " + props.surfaceBorderColor, boxShadow: "0 18px 48px rgba(0,0,0,0.28)" }}>
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", color: props.textColor, fontSize: 26, fontWeight: 700 }}>
                 <span>{word}</span>
-                <span style={{ color: props.accentColor }}>{Math.round(value * 100)}%</span>
+                <span style={{ color: props.accentOnSurfaceColor }}>{Math.round(value * 100)}%</span>
               </div>
               <div style={{ height: 18, borderRadius: 999, background: props.mutedColor + "22", overflow: "hidden" }}>
                 <div style={{ width: Math.round(value * 100) + "%", height: "100%", borderRadius: 999, background: index % 2 === 0 ? props.accentColor : props.characterAccent }} />
@@ -7888,8 +7564,8 @@ function buildFallbackLayoutMarkup(variantIndex: number): string {
             const itemEnter = spring({ frame: frame - index * 12, fps, config: { damping: 15, mass: 0.6, stiffness: 130 } });
             const pulse = 1 + Math.sin(frame / 12 + index) * 0.04;
             return (
-              <div key={word + index} style={{ display: "flex", flexDirection: "column", gap: 12, alignItems: props.isRtl ? "flex-end" : "flex-start", padding: "24px 22px", borderRadius: 24, background: props.surfaceColor, border: "1.5px solid " + props.secondaryColor + "88", boxShadow: "0 18px 48px rgba(0,0,0,0.28)", opacity: itemEnter, transform: "translateY(" + (1 - itemEnter) * 24 + "px) scale(" + itemEnter * pulse + ")" }}>
-                <div style={{ width: 52, height: 52, borderRadius: 18, background: props.surfaceAltColor, border: "1.5px solid " + props.accentColor + "66", display: "flex", alignItems: "center", justifyContent: "center", color: props.accentColor, fontSize: 24, fontWeight: 900 }}>{String(index + 1).padStart(2, "0")}</div>
+              <div key={word + index} style={{ display: "flex", flexDirection: "column", gap: 12, alignItems: props.isRtl ? "flex-end" : "flex-start", padding: "24px 22px", borderRadius: 24, background: props.surfaceColor, border: "1.5px solid " + props.surfaceBorderColor, boxShadow: "0 18px 48px rgba(0,0,0,0.28)", opacity: itemEnter, transform: "translateY(" + (1 - itemEnter) * 24 + "px) scale(" + itemEnter * pulse + ")" }}>
+                <div style={{ width: 52, height: 52, borderRadius: 18, background: props.surfaceAltColor, border: "1.5px solid " + props.surfaceBorderColor, display: "flex", alignItems: "center", justifyContent: "center", color: props.accentOnSurfaceColor, fontSize: 24, fontWeight: 900 }}>{String(index + 1).padStart(2, "0")}</div>
                 <div style={{ fontSize: 26, fontWeight: 800, color: props.textColor }}>{word}</div>
               </div>
             );
@@ -7903,12 +7579,12 @@ function buildFallbackLayoutMarkup(variantIndex: number): string {
       `;
     default:
       return `
-      <div style={{ width: "84%", maxWidth: 900, borderRadius: 32, background: props.surfaceColor, border: "1.5px solid " + props.secondaryColor + "aa", boxShadow: "0 40px 120px rgba(0,0,0,0.35)", opacity: enter, transform: "translateY(" + (1 - enter) * 60 + "px) scale(" + (0.92 + enter * 0.08) + ")", overflow: "hidden" }}>
-        <div style={{ display: "flex", alignItems: "center", gap: 12, padding: "18px 24px", borderBottom: "1px solid " + props.accentColor + "44", background: props.surfaceAltColor }}>
+      <div style={{ width: "84%", maxWidth: 900, borderRadius: 32, background: props.surfaceColor, border: "1.5px solid " + props.surfaceBorderColor, boxShadow: "0 40px 120px rgba(0,0,0,0.35)", opacity: enter, transform: "translateY(" + (1 - enter) * 60 + "px) scale(" + (0.92 + enter * 0.08) + ")", overflow: "hidden" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 12, padding: "18px 24px", borderBottom: "1px solid " + props.surfaceBorderColor, background: props.surfaceAltColor }}>
           {[0, 1, 2].map((dot) => (
             <div key={"dot-" + dot} style={{ width: 16, height: 16, borderRadius: 999, background: dot === 0 ? props.accentColor : props.mutedColor, opacity: dot === 0 ? 0.9 : 0.4 }} />
           ))}
-          <div style={{ flex: 1, height: 34, borderRadius: 999, background: props.surfaceColor, border: "1px solid " + props.accentColor + "44", display: "flex", alignItems: "center", padding: "0 16px", color: props.textColor, fontSize: 20, fontWeight: 600 }}>{title}</div>
+          <div style={{ flex: 1, height: 34, borderRadius: 999, background: props.surfaceColor, border: "1px solid " + props.surfaceBorderColor, display: "flex", alignItems: "center", padding: "0 16px", color: props.textColor, fontSize: 20, fontWeight: 600 }}>{title}</div>
         </div>
         <div style={{ padding: "40px 44px", display: "flex", flexDirection: "column", gap: 20, textAlign: align }}>
           <div style={{ fontSize: 62, fontWeight: 900, lineHeight: 1.1, color: props.textColor }}>{title}</div>
@@ -7917,7 +7593,7 @@ function buildFallbackLayoutMarkup(variantIndex: number): string {
             {keywords.map((word, index) => {
               const itemEnter = spring({ frame: frame - index * 12, fps, config: { damping: 16, mass: 0.6, stiffness: 120 } });
               return (
-                <div key={word + index} style={{ padding: "10px 20px", borderRadius: 999, border: "1.5px solid " + props.secondaryColor + "aa", background: props.surfaceAltColor, color: props.textColor, fontSize: 26, fontWeight: 700, boxShadow: "0 12px 32px rgba(0,0,0,0.24)", opacity: itemEnter, transform: "translateY(" + (1 - itemEnter) * 20 + "px)" }}>{word}</div>
+                <div key={word + index} style={{ padding: "10px 20px", borderRadius: 999, border: "1.5px solid " + props.surfaceBorderColor, background: props.surfaceAltColor, color: props.textColor, fontSize: 26, fontWeight: 700, boxShadow: "0 12px 32px rgba(0,0,0,0.24)", opacity: itemEnter, transform: "translateY(" + (1 - itemEnter) * 20 + "px)" }}>{word}</div>
               );
             })}
           </div>
@@ -7930,10 +7606,120 @@ function buildFallbackLayoutMarkup(variantIndex: number): string {
   }
 }
 
-function buildFallbackSceneSource(
+function buildCleanBrollFallbackSceneSource(
   componentName: string,
   variantIndex = 0,
 ): string {
+  const safeIndex = Number.isFinite(variantIndex)
+    ? Math.abs(Math.floor(variantIndex))
+    : 0;
+  const variant = safeIndex % 4;
+  const gradientId = `${componentName}CleanGradient`;
+  const glowId = `${componentName}CleanGlow`;
+  return `import { AbsoluteFill, interpolate, spring, useCurrentFrame, useVideoConfig } from "remotion";
+
+// ZOEDIT_FALLBACK_LAYOUT_CLEAN_BROLL
+type Props = {
+  primaryColor: string;
+  primaryOnColor: string;
+  accentColor: string;
+  accentOnColor: string;
+  accentOnSurfaceColor: string;
+  secondaryColor: string;
+  secondaryOnColor: string;
+  surfaceColor: string;
+  surfaceOnColor: string;
+  surfaceAltColor: string;
+  surfaceAltOnColor: string;
+  surfaceBorderColor: string;
+  bgColor: string;
+  textColor: string;
+  mutedColor: string;
+  characterBody: string;
+  characterFace: string;
+  characterAccent: string;
+  characterShadow: string;
+  isRtl: boolean;
+  language: string;
+  title?: string;
+  text?: string;
+  keywords?: string[];
+  data?: Record<string, unknown>;
+  durationInFrames: number;
+  showCharacter?: boolean;
+};
+
+export const ${componentName} = (props: Props) => {
+  const frame = useCurrentFrame();
+  const { fps, width, height } = useVideoConfig();
+  const progress = interpolate(frame, [0, Math.max(1, props.durationInFrames - 1)], [0, 1], { extrapolateLeft: "clamp", extrapolateRight: "clamp" });
+  const enter = spring({ frame, fps, config: { damping: 16, mass: 0.7, stiffness: 90 } });
+  const exit = interpolate(frame, [Math.max(0, props.durationInFrames - 10), Math.max(1, props.durationInFrames - 1)], [1, 0], { extrapolateLeft: "clamp", extrapolateRight: "clamp" });
+  const drift = Math.sin((frame / Math.max(1, fps)) * 1.35);
+  const pulse = 0.5 + Math.sin((frame / Math.max(1, fps)) * 2.1) * 0.5;
+  const variant = ${variant};
+  const ringCount = 5 + variant;
+  const barCount = 14;
+  const centerX = width / 2;
+  const centerY = height / 2;
+  const baseRadius = Math.min(width, height);
+
+  return (
+    <AbsoluteFill style={{ width: "100%", height: "100%", display: "flex", alignItems: "center", justifyContent: "center", backgroundColor: props.bgColor, overflow: "hidden", direction: props.isRtl ? "rtl" : "ltr" }}>
+      <AbsoluteFill style={{ background: "radial-gradient(circle at 50% 42%, " + props.accentColor + "3d 0%, transparent 58%)" }} />
+      <div style={{ position: "absolute", inset: 0, opacity: exit, transform: "translateY(" + (1 - exit) * -12 + "px) scale(" + (0.97 + enter * 0.03) + ")" }}>
+        <svg width={width} height={height} viewBox={"0 0 " + width + " " + height} preserveAspectRatio="xMidYMid meet" style={{ position: "absolute", inset: 0, direction: "ltr" }}>
+          <defs>
+            <linearGradient id="${gradientId}" x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stopColor={props.accentColor} stopOpacity={0.95} />
+              <stop offset="55%" stopColor={props.secondaryColor} stopOpacity={0.65} />
+              <stop offset="100%" stopColor={props.characterAccent} stopOpacity={0.9} />
+            </linearGradient>
+            <radialGradient id="${glowId}" cx="50%" cy="50%" r="50%">
+              <stop offset="0%" stopColor={props.accentColor} stopOpacity={0.55} />
+              <stop offset="100%" stopColor={props.accentColor} stopOpacity={0} />
+            </radialGradient>
+          </defs>
+          <circle cx={centerX} cy={centerY} r={baseRadius * (0.32 + enter * 0.06)} fill={"url(#${glowId})"} opacity={0.7 + pulse * 0.25} />
+          {Array.from({ length: ringCount }).map((_, index) => {
+            const ringProgress = Math.max(0, Math.min(1, progress * 1.35 - index * 0.08));
+            const radius = baseRadius * (0.12 + index * 0.075) + drift * 8;
+            return (
+              <circle key={"ring-" + index} cx={centerX} cy={centerY} r={radius} fill="none" stroke={"url(#${gradientId})"} strokeWidth={2 + (index % 3)} strokeOpacity={0.18 + ringProgress * 0.5} strokeLinecap="round" pathLength={1} strokeDasharray={1} strokeDashoffset={1 - ringProgress} transform={"rotate(" + (index * 22 + progress * 140) + " " + centerX + " " + centerY + ")"} />
+            );
+          })}
+          {variant % 2 === 0 ? (
+            <path d={"M " + width * 0.08 + " " + height * 0.7 + " C " + width * 0.32 + " " + (height * 0.7 + drift * 60) + ", " + width * 0.62 + " " + (height * 0.3 - drift * 60) + ", " + width * 0.92 + " " + height * 0.44} fill="none" stroke={"url(#${gradientId})"} strokeWidth={6} strokeLinecap="round" strokeLinejoin="round" pathLength={1} strokeDasharray={1} strokeDashoffset={1 - progress} />
+          ) : (
+            <g>
+              {Array.from({ length: barCount }).map((_, index) => {
+                const barProgress = Math.max(0, Math.min(1, progress * 1.5 - index * 0.045));
+                const wave = Math.abs(Math.sin(index * 0.9 + (frame / Math.max(1, fps)) * 2));
+                const barHeight = height * 0.12 * (0.25 + wave * 0.75) * barProgress;
+                return (
+                  <rect key={"bar-" + index} x={width * 0.12 + index * ((width * 0.76) / barCount)} y={height * 0.66 - barHeight / 2} width={Math.max(6, ((width * 0.76) / barCount) * 0.45)} height={barHeight} rx={6} fill={"url(#${gradientId})"} opacity={0.85} />
+                );
+              })}
+            </g>
+          )}
+        </svg>
+        <div style={{ position: "absolute", left: "8%", top: "12%", width: "84%", height: "76%", border: "1px solid " + props.secondaryColor + "33", borderRadius: 36, boxShadow: "0 0 0 1px " + props.accentColor + "22 inset" }} />
+        <div style={{ position: "absolute", inset: 0, background: "linear-gradient(120deg, transparent 35%, " + props.accentColor + "1f 50%, transparent 65%)", transform: "translateX(" + (-30 + progress * 60) + "%)" }} />
+      </div>
+    </AbsoluteFill>
+  );
+};
+`;
+}
+
+function buildFallbackSceneSource(
+  componentName: string,
+  variantIndex = 0,
+  options: { cleanBrollMode?: boolean } = {},
+): string {
+  if (options.cleanBrollMode === true) {
+    return buildCleanBrollFallbackSceneSource(componentName, variantIndex);
+  }
   const layout = buildFallbackLayoutMarkup(variantIndex);
   return `import { AbsoluteFill, interpolate, spring, useCurrentFrame, useVideoConfig } from "remotion";
 import { Stickman } from "../components/Stickman";
@@ -7941,10 +7727,18 @@ import { SceneSfx } from "../components/SceneSfx";
 
 // ZOEDIT_FALLBACK_LAYOUT
 type Props = {
+  primaryColor: string;
+  primaryOnColor: string;
   accentColor: string;
+  accentOnColor: string;
+  accentOnSurfaceColor: string;
   secondaryColor: string;
+  secondaryOnColor: string;
   surfaceColor: string;
+  surfaceOnColor: string;
   surfaceAltColor: string;
+  surfaceAltOnColor: string;
+  surfaceBorderColor: string;
   bgColor: string;
   textColor: string;
   mutedColor: string;
@@ -7976,7 +7770,7 @@ export const ${componentName} = (props: Props) => {
   const exit = interpolate(frame, [Math.max(0, props.durationInFrames - 10), Math.max(1, props.durationInFrames - 1)], [1, 0], { extrapolateLeft: "clamp", extrapolateRight: "clamp" });
 
   return (
-    <AbsoluteFill style={{ background: props.bgColor, fontFamily: "'Cairo', 'Noto Sans', 'Noto Sans Arabic', system-ui, sans-serif", overflow: "hidden", direction: rtl }}>
+    <AbsoluteFill style={{ width: "100%", height: "100%", display: "flex", alignItems: "center", justifyContent: "center", background: props.bgColor, fontFamily: "'Cairo', 'Noto Sans', 'Noto Sans Arabic', system-ui, sans-serif", overflow: "hidden", direction: rtl }}>
       <SceneSfx name="pop" frame={12} volume={0.18} />
       <SceneSfx name="whoosh" frame={48} volume={0.16} />
       <div style={{ position: "absolute", inset: 0, opacity: exit, transform: "translateY(" + (1 - exit) * -10 + "px)" }}>
@@ -8001,7 +7795,28 @@ function buildAssetShowcaseSceneSource(
   componentName: string,
   assets: UserAssetPayload[],
   variantIndex = 0,
+  options: { cleanBrollMode?: boolean } = {},
 ): string {
+  const cleanBroll = options.cleanBrollMode === true;
+  const contentPadding = cleanBroll ? "10% 8%" : "7% 8% 12%";
+  const headingState = cleanBroll
+    ? ''
+    : `  const title = props.title?.trim() || "Zoedit Studio";
+  const keywords = (props.keywords && props.keywords.length > 0 ? props.keywords : [title]).slice(0, 4);
+  const align = props.isRtl ? "right" : "left";`;
+  const headingBlock = cleanBroll
+    ? ''
+    : `        <div style={{ width: "100%", maxWidth: 980, textAlign: align, opacity: enter, transform: "translateY(" + (1 - enter) * 36 + "px)" }}>
+          <div style={{ fontSize: 60, fontWeight: 900, lineHeight: 1.08, color: props.textColor }}>{title}</div>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 10, justifyContent: props.isRtl ? "flex-end" : "flex-start", marginTop: 16 }}>
+            {keywords.map((word, index) => {
+              const itemEnter = spring({ frame: frame - index * 10 - 4, fps, config: { damping: 16, mass: 0.6, stiffness: 120 } });
+              return (
+                <div key={word + index} style={{ padding: "9px 18px", borderRadius: 999, border: "1.5px solid " + props.surfaceBorderColor, background: props.surfaceAltColor, color: props.textColor, fontSize: 24, fontWeight: 700, opacity: itemEnter, transform: "translateY(" + (1 - itemEnter) * 18 + "px)" }}>{word}</div>
+              );
+            })}
+          </div>
+        </div>`;
   const selected = assets.slice(0, 6);
   const assetLines = selected
     .map(
@@ -8017,10 +7832,18 @@ import { SceneSfx } from "../components/SceneSfx";
 
 // ZOEDIT_ASSET_SHOWCASE
 type Props = {
+  primaryColor: string;
+  primaryOnColor: string;
   accentColor: string;
+  accentOnColor: string;
+  accentOnSurfaceColor: string;
   secondaryColor: string;
+  secondaryOnColor: string;
   surfaceColor: string;
+  surfaceOnColor: string;
   surfaceAltColor: string;
+  surfaceAltOnColor: string;
+  surfaceBorderColor: string;
   bgColor: string;
   textColor: string;
   mutedColor: string;
@@ -8054,9 +7877,7 @@ export const ${componentName} = (props: Props) => {
   const progress = interpolate(frame, [0, Math.max(1, props.durationInFrames - 1)], [0, 1], { extrapolateLeft: "clamp", extrapolateRight: "clamp" });
   const enter = spring({ frame, fps, config: { damping: 17, mass: 0.65, stiffness: 95 } });
   const exit = interpolate(frame, [Math.max(0, props.durationInFrames - 10), Math.max(1, props.durationInFrames - 1)], [1, 0], { extrapolateLeft: "clamp", extrapolateRight: "clamp" });
-  const title = props.title?.trim() || "Zoedit Studio";
-  const keywords = (props.keywords && props.keywords.length > 0 ? props.keywords : [title]).slice(0, 4);
-  const align = props.isRtl ? "right" : "left";
+${headingState}
   const rtl = props.isRtl ? "rtl" : "ltr";
   const logos = ASSETS.filter((asset) => asset.role === "logo");
   const screenshots = ASSETS.filter((asset) => asset.role === "screenshot");
@@ -8064,23 +7885,13 @@ export const ${componentName} = (props: Props) => {
   const tilt = ${tilt};
 
   return (
-    <AbsoluteFill style={{ background: props.bgColor, fontFamily: "'Cairo', 'Noto Sans', 'Noto Sans Arabic', system-ui, sans-serif", overflow: "hidden", direction: rtl }}>
+    <AbsoluteFill style={{ width: "100%", height: "100%", display: "flex", alignItems: "center", justifyContent: "center", background: props.bgColor, fontFamily: "'Cairo', 'Noto Sans', 'Noto Sans Arabic', system-ui, sans-serif", overflow: "hidden", direction: rtl }}>
       <SceneSfx name="pop" frame={10} volume={0.18} />
       <SceneSfx name="whoosh" frame={Math.round(props.durationInFrames * 0.45)} volume={0.14} />
       <AbsoluteFill style={{ background: "radial-gradient(circle at 50% 18%, " + props.accentColor + "38 0%, transparent 60%)" }} />
       <div style={{ position: "absolute", top: "12%", left: "50%", width: 620 + drift * 24, height: 620 + drift * 24, marginLeft: -(620 + drift * 24) / 2, borderRadius: "50%", border: "2px solid " + props.accentColor + "22" }} />
-      <div style={{ position: "absolute", inset: 0, opacity: exit, transform: "translateY(" + (1 - exit) * -12 + "px)", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 26, padding: "7% 8% 12%" }}>
-        <div style={{ width: "100%", maxWidth: 980, textAlign: align, opacity: enter, transform: "translateY(" + (1 - enter) * 36 + "px)" }}>
-          <div style={{ fontSize: 60, fontWeight: 900, lineHeight: 1.08, color: props.textColor }}>{title}</div>
-          <div style={{ display: "flex", flexWrap: "wrap", gap: 10, justifyContent: props.isRtl ? "flex-end" : "flex-start", marginTop: 16 }}>
-            {keywords.map((word, index) => {
-              const itemEnter = spring({ frame: frame - index * 10 - 4, fps, config: { damping: 16, mass: 0.6, stiffness: 120 } });
-              return (
-                <div key={word + index} style={{ padding: "9px 18px", borderRadius: 999, border: "1.5px solid " + props.secondaryColor + "aa", background: props.surfaceAltColor, color: props.textColor, fontSize: 24, fontWeight: 700, opacity: itemEnter, transform: "translateY(" + (1 - itemEnter) * 18 + "px)" }}>{word}</div>
-              );
-            })}
-          </div>
-        </div>
+      <div style={{ position: "absolute", inset: 0, opacity: exit, transform: "translateY(" + (1 - exit) * -12 + "px) scale(" + (0.985 + enter * 0.015) + ")", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 26, padding: "${contentPadding}" }}>
+${headingBlock}
 
         {logos.length > 0 ? (
           <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 34, flexWrap: "wrap", width: "100%" }}>
@@ -8105,7 +7916,7 @@ export const ${componentName} = (props: Props) => {
               const kenBurns = 1 + progress * 0.045;
               return (
                 <div key={asset.src} style={{ width: "100%", maxWidth: screenshots.length > 1 ? 520 : 900, opacity: shotEnter, transform: "rotateX(" + (tilt - 2) + "deg) rotateY(" + (props.isRtl ? tilt : -tilt) + "deg) translateY(" + (1 - shotEnter) * 40 + "px) scale(" + (0.92 + shotEnter * 0.08) + ")", transformStyle: "preserve-3d" }}>
-                  <div style={{ borderRadius: 26, overflow: "hidden", background: props.surfaceColor, border: "1.5px solid " + props.secondaryColor + "aa", boxShadow: "0 42px 110px rgba(0,0,0,0.55), 0 0 0 1px " + props.accentColor + "22 inset" }}>
+                  <div style={{ borderRadius: 26, overflow: "hidden", background: props.surfaceColor, border: "1.5px solid " + props.surfaceBorderColor, boxShadow: "0 42px 110px rgba(0,0,0,0.55), 0 0 0 1px " + props.accentColor + "22 inset" }}>
                     <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "14px 20px", background: props.surfaceAltColor, borderBottom: "1px solid " + props.accentColor + "33" }}>
                       {[0, 1, 2].map((dot) => (
                         <div key={"dot-" + dot} style={{ width: 12, height: 12, borderRadius: 999, background: dot === 0 ? props.accentColor : props.mutedColor, opacity: dot === 0 ? 0.9 : 0.45 }} />
@@ -8191,9 +8002,16 @@ async function selfHealGeneratedScene(options: {
   if (!scene || options.attempts.length === 0 || !options.source.trim()) {
     return { ok: false, errors: [`${options.name}: self-heal retry could not start`] };
   }
+  const targetFilePath = path
+    .join('src', 'generated', `${options.name}.tsx`)
+    .replace(/\\/g, '/');
   options.onLog(
     'warn',
     `Self-heal retry for ${options.name} using the exact validation error: ${options.error.slice(0, 500)}`,
+  );
+  options.onLog(
+    'info',
+    `Self-heal will overwrite exactly ${targetFilePath}, then re-run the sanitizer and npx tsc --noEmit.`,
   );
   const healed = await requestCustomSceneCode({
     scene,
@@ -8209,14 +8027,26 @@ async function selfHealGeneratedScene(options: {
     sceneCount: options.job.scenes.length,
     previousCode: options.source,
     compilerErrors: options.error,
+    targetFilePath,
+    selfHeal: true,
   });
-  if (!healed) {
+  const repairedSource = injectInterpolateClamp(options.source);
+  const correctedSource = healed || repairedSource;
+  if (!correctedSource || correctedSource === options.source && !healed) {
     return {
       ok: false,
       errors: [`${options.name}: self-heal retry produced no corrected code`],
     };
   }
-  const written = writeGeneratedComponentFile(options.name, healed);
+  if (!healed) {
+    options.onLog(
+      'info',
+      `Self-heal pre-pass repaired ${options.name} locally with interpolate() clamp options.`,
+    );
+  }
+  const written = writeGeneratedComponentFile(options.name, correctedSource, {
+    allowInternalComponents: true,
+  });
   if (!written.ok) {
     options.onLog(
       'warn',
@@ -8244,7 +8074,7 @@ async function selfHealGeneratedScene(options: {
     return { ok: false, errors: [`${options.name}: ${remainingErrors}`] };
   }
   options.onLog('success', `Self-healed ${options.name} after one targeted retry.`);
-  return { ok: true, errors: [], source: healed };
+  return { ok: true, errors: [], source: correctedSource };
 }
 
 async function repairFailingGeneratedScenes(
@@ -8303,7 +8133,9 @@ async function repairFailingGeneratedScenes(
     );
     fs.writeFileSync(
       path.join(GENERATED_DIR, `${name}.tsx`),
-      buildFallbackSceneSource(name, variant),
+      buildFallbackSceneSource(name, variant, {
+        cleanBrollMode: job.cleanBrollMode,
+      }),
       'utf8',
     );
     fallbackNames.push(name);
@@ -8337,6 +8169,56 @@ function readGeneratedSceneSource(componentName: string): string | null {
   } catch {
     return null;
   }
+}
+
+function listGeneratedSceneComponentNames(): string[] {
+  try {
+    return fs
+      .readdirSync(GENERATED_DIR, { withFileTypes: true })
+      .filter((entry) => entry.isFile() && entry.name.endsWith('.tsx'))
+      .map((entry) => entry.name.replace(/\.tsx$/, ''))
+      .filter(
+        (name) =>
+          GENERATED_FILE_PATTERN.test(name) && isValidGeneratedComponentName(name),
+      )
+      .sort();
+  } catch {
+    return [];
+  }
+}
+
+function sanitizeGeneratedSceneFiles(names: string[]): {
+  changed: string[];
+  broken: string[];
+} {
+  const changed: string[] = [];
+  const broken: string[] = [];
+  fs.mkdirSync(GENERATED_DIR, { recursive: true });
+  for (const name of Array.from(new Set(names))) {
+    if (!isValidGeneratedComponentName(name)) continue;
+    const source = readGeneratedSceneSource(name);
+    if (source === null) continue;
+    const sanitized = sanitizeGeneratedTsx(source, name, {
+      allowInternalComponents: true,
+    });
+    if (sanitized.code && sanitized.code !== source.trim()) {
+      try {
+        fs.writeFileSync(
+          path.join(GENERATED_DIR, `${name}.tsx`),
+          `${sanitized.code}\n`,
+          'utf8',
+        );
+        changed.push(name);
+      } catch {
+        // Keep the original file when the deterministic rewrite cannot be saved.
+      }
+    }
+    if (!sanitized.ok) {
+      broken.push(`${name}: ${sanitized.errors.slice(0, 4).join(' | ')}`);
+    }
+  }
+  if (changed.length > 0) syncGeneratedRegistry();
+  return { changed, broken };
 }
 
 function planAssetShowcasePlacements(
@@ -8415,7 +8297,9 @@ function ensureUserAssetsRendered(job: RenderJob): {
     }
     const written = writeGeneratedComponentFile(
       name,
-      buildAssetShowcaseSceneSource(name, placement.assets, placement.index),
+      buildAssetShowcaseSceneSource(name, placement.assets, placement.index, {
+        cleanBrollMode: job.cleanBrollMode,
+      }),
       { allowInternalComponents: true, allowHostAssets: true },
     );
     if (written.ok) {
@@ -8450,7 +8334,9 @@ async function finalizeGeneratedSceneSet(
       broken.push({ index, name, reason: 'scene file was not written' });
       continue;
     }
-    const sanitized = sanitizeGeneratedTsx(source, name);
+    const sanitized = sanitizeGeneratedTsx(source, name, {
+      allowInternalComponents: true,
+    });
     if (!sanitized.ok) {
       broken.push({ index, name, reason: sanitized.errors.slice(0, 3).join(' | ') });
       continue;
@@ -8520,6 +8406,7 @@ async function finalizeGeneratedSceneSet(
         artDirection: sceneArtDirection(item.index),
         sceneIndex: item.index,
         sceneCount: job.scenes.length,
+        cleanBrollMode: job.cleanBrollMode,
       });
       if (result.ok && result.source === 'ai') {
         aiScenes.push(item.name);
@@ -8538,7 +8425,9 @@ async function finalizeGeneratedSceneSet(
     }
 
     if (!generated) {
-      const localSource = buildFallbackSceneSource(item.name, item.index);
+      const localSource = buildFallbackSceneSource(item.name, item.index, {
+        cleanBrollMode: job.cleanBrollMode,
+      });
       const written = writeGeneratedComponentFile(item.name, localSource, {
         allowInternalComponents: true,
       });
@@ -8560,66 +8449,6 @@ async function finalizeGeneratedSceneSet(
     : undefined;
   return { fallbackUsed, fallbackReason: reason, aiScenes, templateScenes };
 }
-
-function cleanBrollPromptSection(enabled: boolean): string[] {
-  if (enabled) {
-    return [
-      '## CLEAN B-ROLL MODE (ENABLED by the user)',
-      '- Fill the frame with the primary visual at 100% width and 100% height (full-bleed) and drive it with a smooth continuous camera pan/zoom. Never box the main visual inside a small card.',
-      '- TEXT MINIMIZATION RULE: remove main headlines, titles, kickers, title badges, text-only slides, prompt-echo copy, and decorative/UI-mockup text.',
-      '- PRESERVE only brief essential in-scene information needed to understand the visual: short data labels, chart numbers, axis/ticks, map or route names, legend keys, and diagram annotations. Keep them small, concise, and secondary.',
-      '- Do NOT reserve a top 22% headline band in this mode. The visual owns the full canvas edge-to-edge.',
-      '- Communicate primarily through shapes, icons, charts, maps, camera motion, light, color, and kinetic geometry. Never add filler copy or a title card.',
-      '- Keep preserved chart labels readable and offset from strokes: Y-axis values use textAnchor="end" with x={axisX - 14} and at least 56px left padding.',
-      '- Captions, when the user enables them, are rendered by the composition as an optional overlay. Never draw caption text inside the scene itself.',
-      '- USER ASSETS ARE EXEMPT: uploaded logos and screenshots are primary visual content and MUST remain fully visible in Clean B-Roll. Only decorative text overlays, titles, and text-only slides are stripped.',
-      '- Keep every floating card and 2.5D SpatialCard fully outside the plot rectangle, axis lines, gridlines, and data labels with at least a 24px gap.',
-      '- This layout applies ONLY because cleanBrollMode is true. Never enable it just because the voiceover is disabled.',
-    ];
-  }
-  return [
-    '## FULL TYPOGRAPHY MODE (cleanBrollMode OFF — user-selected)',
-    '- Render complete typography, scene titles, structured headers, kickers, and callout text normally, even when the voiceover is disabled.',
-    '- Never hide or suppress headers merely because voiceoverEnabled is false.',
-  ];
-}
-
-const VISUAL_ARCHETYPES = [
-  'full-bleed kinetic typography',
-  'split-screen comparison',
-  'dynamic camera pan across a large canvas',
-  'minimal icon-driven beat',
-  'data-first chart or diagram',
-  'clean B-Roll visual',
-  'timeline or process flow',
-  'spatial 2.5D depth stack',
-];
-
-const SCENE_ART_DIRECTIONS = [
-  'editorial kinetic type: oversized masked headlines, clipped paper layers, bold asymmetric composition, restrained grain and light leaks',
-  'spatial product stage: floating glass panels on a deep gradient, 2.5D perspective, precise rim light, slow orbital camera drift',
-  'data-as-object: charts and metrics built as physical glowing sculptures, continuous vector strokes, measured tick labels, no flat dashboard filler',
-  'cinematic collage: layered cut-out shapes, duotone imagery blocks, kinetic ribbon transitions, confident negative space',
-  'neo-brutalist motion: heavy type, hard shadows, high-contrast blocks, snappy spring choreography, deliberate grid breaks',
-  'atmospheric storytelling: environmental depth, drifting particles, volumetric glow, subtle parallax planes, one strong focal object',
-  'isometric process map: real spatial axes, animated connectors, sequential node reveals, crisp geometric icons',
-  'editorial data essay: large pull-quote typography paired with a precise chart, fine rules, muted surfaces, one vivid accent',
-];
-
-function sceneArtDirection(index: number): string {
-  return SCENE_ART_DIRECTIONS[index % SCENE_ART_DIRECTIONS.length];
-}
-
-const CLEAN_BROLL_VISUAL_ARCHETYPES = [
-  'full-bleed abstract motion field',
-  'split-screen visual comparison (no captions)',
-  'continuous camera pan across an unlabeled diagram',
-  'icon-only kinetic beat',
-  'data-shape or chart motion with only essential labels',
-  'cinematic clean B-Roll visual',
-  'shape-only timeline or process flow',
-  'spatial 2.5D depth stack',
-];
 
 function captionStyleDisplayName(value: string): string {
   switch (value) {
@@ -8643,6 +8472,28 @@ function buildOpenCodeScenePrompt(job: RenderJob): string {
   const languageMeta = getVideoLanguage(job.scriptLanguage);
   const languageName = languageMeta.name;
   const languageDirection = languageMeta.dir.toUpperCase();
+  const localMapPrompt = buildLocalMapDatasetPrompt(
+    [
+      job.masterPrompt,
+      ...job.scenes.flatMap((scene) => [
+        scene.title,
+        scene.narration,
+        scene.customCodeBrief,
+        scene.visualPrompt,
+      ]),
+    ]
+      .filter((value): value is string => Boolean(value && value.trim()))
+      .join(' '),
+  );
+  const resolved = resolveSceneColors({
+    bgColor: job.brandKit.bgColor,
+    primaryColor: job.brandKit.primaryColor,
+    accentColor: job.brandKit.accentColor,
+    secondaryColor: job.brandKit.secondaryColor,
+    textColor: job.brandKit.textColor,
+    surfaceColor: job.brandKit.secondaryColor,
+    moodText: job.scenes.map((scene) => scene.title).join(' '),
+  });
   const characterMomentIndices = new Set<number>();
   if (job.scenes.length > 0) {
     characterMomentIndices.add(0);
@@ -8666,11 +8517,7 @@ function buildOpenCodeScenePrompt(job: RenderJob): string {
         job.cleanBrollMode
           ? `keyPhrases (internal semantic anchors only — NEVER render as text): ${(scene.visualKeywords?.length ? scene.visualKeywords : [scene.visualLabel]).join(' | ')}`
           : `keyPhrases: ${(scene.visualKeywords?.length ? scene.visualKeywords : [scene.visualLabel]).join(' | ')}`,
-        `compositionArchetype: ${
-          job.cleanBrollMode
-            ? CLEAN_BROLL_VISUAL_ARCHETYPES[index % CLEAN_BROLL_VISUAL_ARCHETYPES.length]
-            : VISUAL_ARCHETYPES[index % VISUAL_ARCHETYPES.length]
-        } (adapt to the narration — never reuse the previous scene skeleton)`,
+        `compositionArchetype: ${visualArchetype(index, job.cleanBrollMode)} (adapt to the narration — never reuse the previous scene skeleton)`,
         `durationSeconds: ${scene.durationSec.toFixed(2)}`,
         `contentFrames: ${frames}`,
         `renderedDurationInFrames: ${renderedFrames}`,
@@ -8685,6 +8532,8 @@ function buildOpenCodeScenePrompt(job: RenderJob): string {
 
   const promptOnlyShortForm =
     !job.voiceoverEnabled &&
+    job.scenes.length <= 1 &&
+    (job.masterPrompt ? extractExplicitSceneBeats(job.masterPrompt).length : 0) < 2 &&
     job.targetDuration !== undefined &&
     job.targetDuration !== 'auto' &&
     Number(job.targetDuration) <= PROMPT_ONLY_SINGLE_SCENE_MAX_SECONDS;
@@ -8707,46 +8556,47 @@ function buildOpenCodeScenePrompt(job: RenderJob): string {
         ]
     : [];
 
-  const allowedImportsRule =
-    '- Only import from "react" and "remotion". Do not import any other package, internal component, icon library, or animation library. Declare the Props type inline instead of importing "./index" or "./types".';
+  const allowedImportsRule = `${buildSceneImportRule()} Prefer "../components/StickmanRig" for human action. Declare the Props type inline instead of importing "./index" or "./types".`;
   const { width, height } = aspectDimensions(job.aspectRatio);
+  const totalDurationSeconds = job.scenes.reduce(
+    (total, scene) => total + scene.durationSec,
+    0,
+  );
+  const hardConstraintSection = [
+    '## HARD CONSTRAINT LOCK — TOP-BAR SETTINGS (highest priority, must match exactly)',
+    `- durationSeconds: ${Number(totalDurationSeconds.toFixed(2))} (${job.scenes.length} scene${job.scenes.length === 1 ? '' : 's'} with the exact per-scene durations listed above).`,
+    `- aspectRatio: ${job.aspectRatio} (${width}x${height}).`,
+    `- fps: ${job.fps}.`,
+    `- language: ${languageName} (${languageMeta.native}); direction: ${languageDirection}.`,
+    '- Never contradict these constraints, never re-time the scenes, and never swap the aspect ratio, fps, language, or direction.',
+    '- Preserve the exact per-scene contentFrames values listed above; do not merge scenes or collapse multiple beats into one file.',
+  ];
   const watermarkRule = job.brandKit.watermarkEnabled
     ? `Global watermark is ENABLED ("${job.brandKit.watermark}") and is drawn by the composition. Do not draw a second watermark.`
     : 'Global watermark is DISABLED. Do not draw any watermark.';
   const captionStyleName = captionStyleDisplayName(job.captionAnimationStyle);
-  const captionSafeBottom = Math.min(46, Math.max(28, job.captionBottomOffset + 8));
+  const captionSizeLift = Math.round(Math.max(0, job.captionSize - 100) / 10);
+  const captionSafeBottom = Math.min(
+    52,
+    Math.max(28, job.captionBottomOffset + 8 + captionSizeLift),
+  );
   const captionDirectionSection = [
     '## CAPTION DIRECTION (composition-owned)',
     `- Caption animation style selected by the user: ${captionStyleName}. The composition renders it; do not rebuild caption animation inside scene files.`,
     `- Caption colors are locked: pill ${job.captionColors.background}, base text ${job.captionColors.text}, active-word highlight ${job.captionColors.highlight}. Do not override them.`,
-    `- Caption vertical height is ${job.captionBottomOffset}% from the bottom. Keep every scene element above the bottom ${captionSafeBottom}% caption/safe zone.`,
+    `- Caption vertical height is ${job.captionBottomOffset}% from the bottom and caption size is ${job.captionSize}% of the base scale. Keep every scene element above the bottom ${captionSafeBottom}% caption/safe zone.`,
     '- Never render duplicate subtitle text inside the scene when captions are enabled; let the composition own the caption strip.',
   ];
-  const safeLayoutSection = job.cleanBrollMode
-    ? [
-        '## CLEAN B-ROLL SAFE LAYOUT (mandatory)',
-        '- There is NO top headline/subtitle band. Do NOT reserve or render a top 22% header, kicker, title badge, or banner.',
-        '- Fill the frame with the primary visual at 100% width and height and let a smooth camera pan/zoom carry the composition.',
-        '- TEXT MINIMIZATION: no main title, kicker, headline, badge, text-only slide, or decorative copy. Preserve only brief in-scene data labels, chart numbers, axis values, map names, and diagram annotations required to understand the visual.',
-        `- If captions are enabled, keep the bottom ${captionSafeBottom}% clear (caption offset ${job.captionBottomOffset}%) for the composition-owned optional caption strip; otherwise keep the bottom safe margin clean.`,
-        '- Never clip or collide: all visual elements and preserved labels must stay inside the full-bleed composition with generous padding.',
-      ]
-    : [
-        '## SAFE LAYOUT GRID (no overlaps, no clipping)',
-        `- TOP 22%: reserve exclusively for the headline/subtitle. ${languageDirection === 'RTL' ? 'RTL' : 'LTR'} text MUST use direction: "${languageDirection.toLowerCase()}", textAlign: "${languageDirection === 'RTL' ? 'right' : 'left'}", lineHeight: 1.4, and padding: "0 48px".`,
-        '- MIDDLE 50%: the main visual stage, centered with maxWidth: "85%" and enough internal padding for labels.',
-        `- BOTTOM ${captionSafeBottom}%: keep completely clear for captions (offset ${job.captionBottomOffset}%) and the safe margin. Never place headlines, key visuals, or a character there.`,
-        '- Never let any element clip off-screen or collide with the headline, subtitle, or caption safe zones. Decorative layers may bleed only when intentionally masked and never over text.',
-      ];
-  const respectSafeZoneSection =
-    job.respectSafeZone === true && job.aspectRatio === '9:16'
-      ? [
-          '## RESPECT SAFE ZONE (mandatory — vertical 9:16)',
-          '- Keep ALL primary typography, cards, charts, and captions centered inside the platform safe zone: content top >= 12%, content bottom <= 78%, content right edge <= 84%, content left edge >= 6%.',
-          '- Never place text, buttons, badges, charts, or captions under the right-hand TikTok / Reels / Shorts action icons or the bottom description bar.',
-          '- Backgrounds, gradients, and decorative layers may remain full-bleed edge-to-edge; only the content respects the safe-zone insets.',
-        ]
-      : [];
+  const safeLayoutSection = buildSafeLayoutSection({
+    cleanBrollMode: job.cleanBrollMode,
+    languageDirection,
+    captionSafeBottom,
+    captionBottomOffset: job.captionBottomOffset,
+  });
+  const respectSafeZoneSection = buildRespectSafeZoneSection({
+    respectSafeZone: job.respectSafeZone === true,
+    aspectRatio: job.aspectRatio,
+  });
 
   return [
     'You are the creative motion-graphics engineer for Zoedit Studio.',
@@ -8756,53 +8606,39 @@ function buildOpenCodeScenePrompt(job: RenderJob): string {
     '',
     STRICT_OFFLINE_SCENE_CONTRACT,
     '',
+    VALIDATOR_ENFORCED_RULES,
+    '',
     '## MASTER PROMPT (single source of truth)',
     job.masterPrompt,
+    '',
+    ...hardConstraintSection,
     '',
     ...(promptOnlySection.length > 0 ? [...promptOnlySection, ''] : []),
     VISUAL_QUALITY_CONTRACT,
     '',
-    '## CREATIVE STORYTELLING MANDATE (dynamic SVG world, never static cards)',
-    '- Every scene must be a rich, bespoke animated world tailored to the narration — never a static card, a lone word, or an idle placeholder.',
-    '- When a scene includes an inline SVG character, make it actively interact with custom scene props: point at holographic screens, hold a glowing lightbulb, climb progress steps, push/pull objects, gesture with spring physics, and react to on-screen data. Use interpolate() and spring() for every limb prop and camera beat.',
-    '- React to hook questions with floating animated ؟ / ? question marks around the visual, then resolve them as the narration answers.',
-    '- Layer hand-built SVG illustrations, charts, timelines, icons, badges, and ambient particles. Build subtle parallax depth with 2–4 layered transforms moving at different speeds.',
-    job.cleanBrollMode
-      ? '- Clean B-Roll removes main headlines, titles, and text-only slides. Do NOT render key-phrases, title cards, or decorative copy, but DO preserve brief in-scene data labels, chart numbers, axis values, map/route names, and essential diagram annotations needed to read the visual. Use keyPhrases as internal semantic anchors for shapes, icons, colors, and motion.'
-      : '- Smart kinetic key-phrases: display concise, impactful 2–5 word takeaways or punctuation hooks synced to the narration. NEVER show a single isolated word. Animate the phrase as a unit (pop, slide, mask-reveal, or spring scale) and time it to the spoken beat.',
-    job.cleanBrollMode
-      ? '- Captions, when enabled, are drawn by the composition as an optional overlay; never draw caption text inside the scene.'
-      : '- Use the provided keyPhrases as the semantic anchors; you may refine them to 2–5 words. When Captions are ENABLED, keep key-phrases distinct from the bottom caption strip so they do not duplicate it. When Captions are DISABLED, the kinetic key-phrases become the primary on-screen text.',
-    '- Vary the visual composition aggressively between scenes: motion-graphics data diagram, timeline, comparison, symbolic metaphor, environmental storytelling, or a purposeful character beat. No two consecutive scenes should share the same layout.',
+    STRICT_CENTERING_RULES,
     '',
-    '## ANTI-BOILERPLATE VISUAL VARIETY (mandatory)',
-    '- NEVER default every scene to the same rigid skeleton (small kicker + top-left title + subtitle + centered card). That is a failure.',
-    '- Adapt the composition architecture to each scene\'s narrative and pacing. Use the per-scene compositionArchetype as a starting point, then customize it so every scene feels custom-directed.',
-    '- Vary focal placement deliberately: full-bleed kinetic typography, split-screen comparisons, large-canvas camera pans, minimal icon-driven beats, data-first charts, or clean B-Roll scenes with no header block.',
-    '- Omit the header/kicker/title block whenever it adds no meaning. Never stamp a repeated top text band from habit.',
-    '- Two consecutive scenes must not share the same layout skeleton, focal point, or card grid.',
+    buildSplitScreenRules({
+      aspectRatio: job.aspectRatio,
+      userPrompt: job.masterPrompt,
+    }),
     '',
-    '## MULTI-BEAT CHOREOGRAPHY (mandatory in every scene)',
-    '- Every scene MUST contain at least three distinct motion beats: an entrance beat, an ongoing idle beat, and a visual state-change beat. A single fade-in is not acceptable.',
-    '- Staggered spring entrances: every list item, card, badge, node, row, and icon enters with its own spring() whose delay is exactly `index * 12` frames. Never reveal a group as one block.',
-    '- Continuous subtle idle motion for the whole scene duration: floating sine drift, pulsing rings/halos, animated SVG path dashoffset or morphing blobs, slow orbit particles, or breathing scale. Motion must never freeze.',
-    '- Sync as many subtle SceneSfx cues as the concrete visual events warrant; there is NO fixed cue-count cap. Choose the best-fitting sounds from the entire installed SFX library for text reveals, UI interactions, chart/data reveals, card/object entrances, impacts, risers, and mid-scene transitions. Never add unsolicited generic or loud success dings, achievement bells, or celebration fanfares at the ending unless the user prompt explicitly asks for one.',
-    '- Keep choreography readable: each beat should reinforce the narration instead of adding random noise.',
+    buildCreativeDirectionPrompt({
+      cleanBrollMode: job.cleanBrollMode,
+      transitionFrames: TRANSITION_DURATION_IN_FRAMES,
+    }),
     '',
-    '## SCENE TRANSITIONS & GENTLE EXIT EASE (mandatory)',
-    `- The composition already connects scenes with @remotion/transitions (16-frame spring transitions with slide/wipe/fade) and triggers the scene-to-scene whoosh. Never build a hard cut, a scene-to-scene transition component, or a transition reset inside a scene.`,
-    `- The composition adds ${TRANSITION_DURATION_IN_FRAMES} transition frames to every scene sequence so audio and captions stay frame-accurate. Always read props.durationInFrames for timing; the contentFrames value in the scene list is only the audio-length estimate.`,
-    '- End every scene with a gentle 10-frame exit ease over the final 10 frames of props.durationInFrames: interpolate(frame, [Math.max(0, props.durationInFrames - 10), Math.max(1, props.durationInFrames - 1)], [1, 0], { extrapolateLeft: "clamp", extrapolateRight: "clamp" }) and apply it to the content layer opacity plus a tiny translateY/scale. Elements must never freeze abruptly.',
-    '- Keep the idle motion alive until that exit ease begins; do not stop animation early or shorten the scene to compensate for the transition overlap.',
-    '- The composition owns all transitions, whooshes, audio, and captions. Never import or render an SFX, audio, transition, or character component.',
+    ICONS_AND_CHARACTERS_PROMPT,
     '',
-    '## INLINE SVG ICONS, OBJECTS & CHARACTERS (mandatory)',
-    '- Draw every icon, symbol, device, clock, map, chart, arrow, and human figure as clean inline <svg> geometry inside the scene file.',
-    '- No icon libraries, SmartIcon, SilhouetteActor, Stickman, SceneSfx, Depth25D, @remotion/* subpackages, or any internal component import is allowed.',
-    '- Build depth with CSS transforms (translateZ/scale/opacity/blur) on plain divs instead of 2.5D helper components.',
-    '- Keep human figures minimal, featureless silhouettes drawn with simple inline SVG paths/circles; never add realistic eyes, mouth, nose, or ears.',
-    '- A reference-like object must be drawn as a crisp, deliberate inline SVG shape, not a crude guessed placeholder. Favor clean geometric diagrams and symbolic illustrations over recognisable trademark logos.',
+    HIGH_CRAFT_2D_MOTION_PROMPT,
     '',
+    STICKMAN_RIG_PROMPT,
+    '',
+    buildSfxLibraryPrompt(job.fps),
+    '',
+    buildInstalledLibrariesPrompt(),
+    '',
+    ...(localMapPrompt ? [localMapPrompt, ''] : []),
     '## SPEED CONTRACT — DO NOT INSPECT THE CODEBASE',
     '- NEVER read, print, copy, or reference `.env` files, `.env.*`, `.zoedit-studio`, settings/auth files, API keys, tokens, or credentials. Never place secrets in generated code or logs.',
     '- Do NOT run `cat`, `sed`, `head`, `tail`, `rg`, `grep`, `ls`, or any file-reading command on src/components/Stickman.tsx, src/components/SilhouetteActor.tsx, src/components/SmartIcon.tsx, src/types.ts, src/theme.ts, src/config.ts, src/data.json, or package.json.',
@@ -8828,10 +8664,18 @@ function buildOpenCodeScenePrompt(job: RenderJob): string {
     '// ...one import per scene file you wrote...',
     '',
     'export type GeneratedSceneProps = {',
+    '  primaryColor: string;',
+    '  primaryOnColor: string;',
     '  accentColor: string;',
+    '  accentOnColor: string;',
+    '  accentOnSurfaceColor: string;',
     '  secondaryColor: string;',
+    '  secondaryOnColor: string;',
     '  surfaceColor: string;',
+    '  surfaceOnColor: string;',
     '  surfaceAltColor: string;',
+    '  surfaceAltOnColor: string;',
+    '  surfaceBorderColor: string;',
     '  bgColor: string;',
     '  textColor: string;',
     '  mutedColor: string;',
@@ -8855,15 +8699,11 @@ function buildOpenCodeScenePrompt(job: RenderJob): string {
     '  // ...every scene you wrote...',
     '};',
     '',
-    '## INLINE CHARACTER POLICY',
-    '- If a human figure strengthens the beat, draw a simple featureless inline SVG silhouette (head circle plus rounded body/limb paths) directly in the scene.',
-    '- Never import a character component. Animate the inline figure with spring() and interpolate() inside the scene.',
+    CHARACTER_POLICY_PROMPT,
     '',
-    '## ABSOLUTEFILL LAYOUT RULES (mandatory)',
-    '- The scene root MUST be `<AbsoluteFill style={{ backgroundColor: props.bgColor, overflow: "hidden", direction: props.isRtl ? "rtl" : "ltr" }}>`.',
-    '- Read width/height from useVideoConfig() and prefer percentage/flex layouts so the scene works at 1080x1920, 1920x1080, and 1080x1080.',
-    '- Use position: "absolute" layers for decorative motion and keep all text inside a padded content column.',
-    '- Use flexbox with gap/justifyContent/alignItems instead of magic pixel offsets, and clamp overflow with maxWidth: "100%".',
+    ABSOLUTEFILL_LAYOUT_RULES,
+    '',
+    STRICT_CENTERING_RULES,
     '',
     ...safeLayoutSection,
     '',
@@ -8873,21 +8713,11 @@ function buildOpenCodeScenePrompt(job: RenderJob): string {
     '',
     ...cleanBrollPromptSection(job.cleanBrollMode),
     '',
-    '## STRICT NON-OVERLAP BOUNDING ZONES (mandatory)',
-    '- Any inline SVG character or illustration must live in a dedicated column/corner, never in the center of the content grid. Pin it with an explicit wrapper such as `left: 60` or `right: 60` and a fixed width/height.',
-    '- The character/illustration wrapper must NEVER overlap any text pill, badge, card, row, chart label, headline, subtitle, or caption. Reserve the column by shrinking the text/card area so the two bounding boxes are disjoint.',
-    `- Keep all pills, badges, and cards inside the middle 50% stage and within \`maxWidth: "85%"\`. They must not touch the character column, the top 22% headline, or the bottom ${captionSafeBottom}% caption zone.`,
-    '- Prefer separate layout regions (flex columns / absolute corners) over stacking text directly on top of illustrations. If a decorative SVG passes behind text, keep its opacity low and never position interactive content over the character.',
+    buildNonOverlapRules(captionSafeBottom),
     '',
-    '## CHART & CARD GEOMETRY (mandatory spacing)',
-    '- Offset every Y-axis tick label away from the axis line: use textAnchor="end" and x={axisX - 14}, and reserve at least 56px of left padding so values like 10x / 20x / 30x are never struck through by the axis stroke.',
-    '- Keep all floating cards fully outside the plot rectangle, axis lines, gridlines, and data labels (minimum 24px gap). Never let a card overlap a chart line, tick, or label.',
-    '- Keep axis titles outside the plot area, and never draw data labels on top of gridlines or strokes.',
+    CHART_GEOMETRY_RULES,
     '',
-    '## DIRECTION & ROTATION ALIGNMENT (mandatory geometry)',
-    '- Any directional object (rocket, arrow, plane, projectile, pointer) moving along a vector (dx, dy) MUST have its SVG rotation aligned to its travel angle.',
-    '- Compute the angle with `Math.atan2(dy, dx) * (180 / Math.PI)` and apply it to the moving group. A rocket moving up-right must be rotated ~35–45deg clockwise, NEVER tilted left while moving right.',
-    '- Match arrowheads, trails, and thrust plumes to the same vector; motion direction and rotation must never contradict each other.',
+    DIRECTION_ALIGNMENT_RULES,
     '',
     '## EXACT SCENES AND TIMING',
     sceneLines,
@@ -8896,6 +8726,9 @@ function buildOpenCodeScenePrompt(job: RenderJob): string {
     `- Selected video language: ${languageName} (${languageMeta.native}); text direction: ${languageDirection}.`,
     `- Write EVERY visible string in ${languageName}: scene titles, key-phrases, axis titles, tick labels, legends, cards, badges, callouts, buttons, and UI mockup text.`,
     '- Never leave English placeholder labels such as TIME, VALUE, TOTAL, GROWTH, or REVENUE when a non-English language is selected. Translate them (for Arabic: الزمن / القيمة / الإجمالي / النمو / الإيرادات).',
+    languageMeta.code === 'en'
+      ? '- The video language is English: all visible strings must be English. Never output Arabic text anywhere in the scene.'
+      : `- The video language is ${languageName}: never output Arabic text unless the selected language is Arabic.`,
     '- This localization is mandatory even when voiceoverEnabled is false; a silent video must keep all on-screen copy in the selected language.',
     `- Use props.isRtl with direction: "${languageDirection.toLowerCase()}" and the matching ${languageDirection === 'RTL' ? 'right' : 'left'} alignment for all ${languageName} text.`,
     '',
@@ -8904,16 +8737,7 @@ function buildOpenCodeScenePrompt(job: RenderJob): string {
     `FPS: ${job.fps}`,
     `Language: ${languageName} (${languageMeta.native}) — ${languageDirection}`,
     '',
-    '## LOCKED BRAND PALETTE (use these exact hex values, no substitutions)',
-    `Background: ${job.brandKit.bgColor}`,
-    `Text: ${job.brandKit.textColor}`,
-    `Primary: ${job.brandKit.primaryColor}`,
-    `Secondary: ${job.brandKit.secondaryColor}`,
-    `Accent: ${job.brandKit.accentColor}`,
-    '- Use the exact background hex above for the scene root background, the exact text hex for all body/headline text, the exact primary/secondary/accent hex for cards, pills, badges, charts, glows, and SVG strokes.',
-    '- Card/container fills MUST come from props.surfaceColor or props.secondaryColor at solid (or >= 0.88) opacity. props.surfaceColor and props.surfaceAltColor are pre-derived from the secondary theme color: use them instead of inventing transparent backgrounds.',
-    '- These hex values come from the active UI palette and MUST flow through as the exact props.bgColor / props.textColor / props.secondaryColor / props.surfaceColor / props.accentColor values. Never hardcode #1D150C, #E77B40, #0B0F17, #FBBF24, or any other fallback color when the active palette differs.',
-    '- If you need tints, derive them from the active hex with rgba()/opacity rather than swapping in a different palette.',
+    ...resolved.promptLines,
     `Voiceover: ${job.voiceoverEnabled ? 'ENABLED (audio is handled by the composition)' : 'DISABLED (silent visual pacing)'}`,
     `Captions: ${job.captionsEnabled && job.voiceoverEnabled ? 'ENABLED (the composition draws captions)' : 'DISABLED (do not draw caption text)'}`,
     `SFX: ${job.sfxEnabled ? 'ENABLED (the composition plays SFX; design visual accents that match)' : 'DISABLED'}`,
@@ -8921,7 +8745,11 @@ function buildOpenCodeScenePrompt(job: RenderJob): string {
     '',
     '## PROPS CONTRACT (must match exactly)',
     'type Props = {',
-    '  accentColor: string; secondaryColor: string; surfaceColor: string; surfaceAltColor: string;',
+    '  primaryColor: string; primaryOnColor: string;',
+    '  accentColor: string; accentOnColor: string; accentOnSurfaceColor: string;',
+    '  secondaryColor: string; secondaryOnColor: string;',
+    '  surfaceColor: string; surfaceOnColor: string;',
+    '  surfaceAltColor: string; surfaceAltOnColor: string; surfaceBorderColor: string;',
     '  bgColor: string; textColor: string; mutedColor: string;',
     '  characterBody: string; characterFace: string; characterAccent: string; characterShadow: string;',
     '  isRtl: boolean; language: string; title?: string; text?: string; keywords?: string[];',
@@ -8940,7 +8768,7 @@ function buildOpenCodeScenePrompt(job: RenderJob): string {
       ? ['- Clean B-Roll: no main headlines/titles/text-only slides, but keep brief essential in-scene labels, chart numbers, axis values, and diagram annotations.']
       : ['- Show 2–5 word kinetic key-phrases synced to the narration; never render a lone isolated word as the main visual.']),
     ...(job.cleanBrollMode
-      ? ['- Clean B-Roll is ON: remove main headlines, titles, kickers, badges, and text-only slides. Preserve only brief essential in-scene data labels, chart numbers, axis values, map names, legend keys, and diagram annotations. The concept line in the scene list is internal only.']
+      ? ['- Clean B-Roll is ON: remove main headlines, titles, kickers, badges, and text-only slides. Preserve only brief essential in-scene data labels, chart numbers, axis values, map names, legend keys, and diagram annotations. The concept line in the scene list is internal only. Center the primary visual at the true canvas midpoint (50%, 50%) unless a real caption strip is rendered; never leave empty bottom space by drifting upward.']
       : ['- Never show the same title twice on screen. Each scene should have a single clear headline at most.']),
     '- Use the provided brand colors, keep text contrast high, and respect RTL/LTR direction.',
     '- Language parity: the design complexity, card structure, chart richness, and animation beats are IDENTICAL for every language; only the visible copy changes. This applies in full to clean B-Roll mode and silent prompt-only mode too.',
@@ -8960,6 +8788,24 @@ function buildOpenCodeTweakPrompt(job: RenderJob, instruction: string): string {
   const languageMeta = getVideoLanguage(job.scriptLanguage);
   const languageName = languageMeta.name;
   const languageDirection = languageMeta.dir.toUpperCase();
+  const localMapPrompt = buildLocalMapDatasetPrompt(
+    [
+      job.masterPrompt,
+      instruction,
+      ...job.scenes.flatMap((scene) => [scene.title, scene.narration]),
+    ]
+      .filter((value): value is string => Boolean(value && value.trim()))
+      .join(' '),
+  );
+  const resolved = resolveSceneColors({
+    bgColor: job.brandKit.bgColor,
+    primaryColor: job.brandKit.primaryColor,
+    accentColor: job.brandKit.accentColor,
+    secondaryColor: job.brandKit.secondaryColor,
+    textColor: job.brandKit.textColor,
+    surfaceColor: job.brandKit.secondaryColor,
+    moodText: instruction,
+  });
   const expectedNames = expectedGeneratedNamesForJob(job);
   const targetSceneIndex =
     typeof job.tweakTargetSceneIndex === 'number' &&
@@ -8991,8 +8837,13 @@ function buildOpenCodeTweakPrompt(job: RenderJob, instruction: string): string {
         ]
       : [];
   const { width, height } = aspectDimensions(job.aspectRatio);
-  const allowedTweakImports =
-    '- Only import from "react" and "remotion". Declare the Props type inline; never import a shared type, SFX component, character component, or icon library.';
+  const allowedTweakImports = `${buildSceneImportRule()} Prefer "../components/StickmanRig" for human action. Declare the Props type inline; never import a shared type or SFX component.`;
+  const tweakHardConstraints = [
+    '## HARD CONSTRAINT LOCK — TOP-BAR SETTINGS (must stay exact)',
+    `- durationSeconds: ${Number(job.scenes.reduce((total, scene) => total + scene.durationSec, 0).toFixed(2))} across the existing scene files.`,
+    `- aspectRatio: ${job.aspectRatio} (${width}x${height}); fps: ${job.fps}; language: ${languageName} (${languageMeta.native}); direction: ${languageDirection}.`,
+    '- Never re-time scenes, merge files, change the aspect ratio/fps/language/direction, or contradict the active top-bar settings.',
+  ];
 
   return [
     'You are the surgical Remotion scene editor for Zoedit Studio.',
@@ -9002,6 +8853,8 @@ function buildOpenCodeTweakPrompt(job: RenderJob, instruction: string): string {
     '',
     STRICT_OFFLINE_SCENE_CONTRACT,
     '',
+    VALIDATOR_ENFORCED_RULES,
+    '',
     '## REQUESTED TWEAK',
     instruction,
     '',
@@ -9010,20 +8863,36 @@ function buildOpenCodeTweakPrompt(job: RenderJob, instruction: string): string {
     '## FILES TO EDIT IN PLACE',
     ...sceneFiles,
     '',
+    ...tweakHardConstraints,
+    '',
     VISUAL_QUALITY_CONTRACT,
+    '',
+    STRICT_CENTERING_RULES,
+    '',
+    buildSplitScreenRules({
+      aspectRatio: job.aspectRatio,
+      userPrompt: `${job.masterPrompt ?? ''}\n${instruction}`,
+    }),
+    '',
+    buildInstalledLibrariesPrompt(),
+    '',
+    HIGH_CRAFT_2D_MOTION_PROMPT,
+    '',
+    ...(localMapPrompt ? [localMapPrompt, ''] : []),
+    buildSfxLibraryPrompt(job.fps),
     '',
     '## HARD RULES',
     '- Edit only the listed src/generated/*.tsx files. Do NOT create, delete, or rename files.',
     '- Do NOT edit src/generated/index.ts or any other project file unless a listed scene file does not exist yet.',
     '- Preserve each component export name, narration text, titles, scene durations, and all audio behavior.',
-    '- If you use the secondary/surface tokens, extend that file\'s local Props type with `secondaryColor: string; surfaceColor: string; surfaceAltColor: string;` (the composition always supplies them). Never remove existing props.',
+    '- If you use any theme token, extend that file\'s local Props type with the matching fields from `primaryColor, primaryOnColor, accentColor, accentOnColor, accentOnSurfaceColor, secondaryColor, secondaryOnColor, surfaceColor, surfaceOnColor, surfaceAltColor, surfaceAltOnColor, surfaceBorderColor` (the composition always supplies them). Never remove existing props.',
     '- Preserve audioSrc, audioDataUrl, and durationInFrames usage exactly; never add or remove voiceover logic.',
     '- Keep every scene file clean, modular, and concise: target 80–140 lines and reuse small local helpers.',
     '- Use useCurrentFrame(), useVideoConfig(), spring(), and interpolate() so motion stays continuous for the whole scene.',
     '- Preserve the gentle 10-frame exit ease at the end of props.durationInFrames (opacity plus a tiny translateY/scale); never let the scene freeze before the composition transitions out.',
     '- Never add a scene-to-scene whoosh at frame 0 or a hard cut: the composition owns @remotion/transitions and the transition whoosh.',
     job.cleanBrollMode
-      ? `- Clean B-Roll is ON: remove main headlines, titles, kickers, badges, and text-only slides, but preserve brief essential in-scene data labels, chart numbers, axis values, map names, legend keys, and diagram annotations. Do not reserve a top 22% headline band. Keep the bottom ${Math.min(46, Math.max(28, job.captionBottomOffset + 8))}% clear when optional composition captions are enabled.`
+      ? `- Clean B-Roll is ON: remove main headlines, titles, kickers, badges, and text-only slides, but preserve brief essential in-scene data labels, chart numbers, axis values, map names, legend keys, and diagram annotations. Do not reserve a top 22% headline band. When no caption strip is actually rendered, center the visual focal point at the true canvas midpoint (50%, 50%); never shift it upward for empty caption space. Only when optional composition captions are enabled, keep the bottom ${Math.min(46, Math.max(28, job.captionBottomOffset + 8))}% clear and center within the remaining area.`
       : `- Keep critical content out of the bottom ${Math.min(46, Math.max(28, job.captionBottomOffset + 8))}% safe zone (caption offset ${job.captionBottomOffset}%); reserve the top 22% for RTL/LTR headline and subtitle text and respect RTL spacing when the video language is RTL.`,
     ...(job.respectSafeZone === true && job.aspectRatio === '9:16'
       ? [
@@ -9033,10 +8902,10 @@ function buildOpenCodeTweakPrompt(job: RenderJob, instruction: string): string {
     '- Never stamp one boilerplate skeleton across scenes: keep each scene\'s focal placement and composition architecture distinct and custom-directed (full-bleed type, split-screen, camera pan, icon beat, data-first chart, or clean B-Roll).',
     `- Preserve the caption direction exactly: style ${captionStyleDisplayName(job.captionAnimationStyle)}; pill ${job.captionColors.background}; base text ${job.captionColors.text}; active highlight ${job.captionColors.highlight}. Never hardcode different caption colors.`,
     '- Keep the multi-beat choreography: staggered spring entrances delayed by `index * 12` frames and continuous idle motion. The composition owns all SFX; never import or render an SFX component.',
-    '- Keep any inline SVG character inside a dedicated column/corner pinned with `left: 60` or `right: 60`; never let it overlap a text pill, badge, card, or caption.',
-    '- Draw every symbol, icon, clock, device, map, and human figure as clean inline <svg> geometry. Never import SmartIcon, SilhouetteActor, Stickman, or any icon/character library.',
+    '- If a character is present, keep the StickmanRig wrapper inside a dedicated column/corner pinned with `left: 60` or `right: 60`; never let it overlap a text pill, badge, card, or caption.',
+    '- Use the dynamically discovered icon/map/chart/shape libraries above and StickmanRig for human action; never hand-draw a capability that an installed library provides.',
     ...cleanBrollPromptSection(job.cleanBrollMode),
-    '- Use the exact active palette hex values from the scene props; never replace them with #1D150C or #E77B40 fallbacks.',
+    ...resolved.promptLines,
     '- Build depth with CSS transforms (translateZ/scale/opacity/blur) on plain divs instead of 2.5D helper components.',
     '',
     allowedTweakImports,
@@ -9045,9 +8914,7 @@ function buildOpenCodeTweakPrompt(job: RenderJob, instruction: string): string {
     '- After editing the files, run at most ONE `npx tsc --noEmit` check and fix actual compiler errors only. Do not run npm, build, test, or render commands. The host validates and renders after you finish.',
     '- Read only the listed scene files you must edit, then write them back immediately. No exploration step, no plan file.',
     '',
-    '## CHART & CARD GEOMETRY (mandatory spacing)',
-    '- Offset every Y-axis tick label away from the axis line: textAnchor="end" with x={axisX - 14} and at least 56px left padding, so 10x / 20x / 30x are never struck through by the axis stroke.',
-    '- Keep all floating cards fully outside the plot rectangle, axis lines, gridlines, and data labels (minimum 24px gap).',
+    CHART_GEOMETRY_RULES,
     '',
     '## VIDEO LANGUAGE & ON-SCREEN COPY (mandatory)',
     `- Selected video language: ${languageName} (${languageMeta.native}); text direction: ${languageDirection}.`,
@@ -9058,7 +8925,6 @@ function buildOpenCodeTweakPrompt(job: RenderJob, instruction: string): string {
     `Aspect ratio: ${job.aspectRatio} (${width}x${height})`,
     `FPS: ${job.fps}`,
     `Language: ${languageName} (${languageMeta.native}) — ${languageDirection}`,
-    `Active palette — background ${job.brandKit.bgColor}; text ${job.brandKit.textColor}; primary ${job.brandKit.primaryColor}; secondary ${job.brandKit.secondaryColor}; accent ${job.brandKit.accentColor}. Use these exact hex values and never fall back to #1D150C or #E77B40. Card fills must use props.surfaceColor / props.secondaryColor at solid opacity.`,
     `Voiceover: ${job.voiceoverEnabled ? 'ENABLED (reuse existing audio)' : 'DISABLED (silent visual pacing)'}`,
     `Captions: ${job.captionsEnabled ? 'ENABLED (the composition draws captions)' : 'DISABLED (do not draw caption text)'}`,
     '',
@@ -9188,6 +9054,7 @@ async function startServer() {
   fs.mkdirSync(OUT_DIR, { recursive: true });
   fs.mkdirSync(GENERATED_DIR, { recursive: true });
   ensureUserAssetsDir();
+  ensureMapDatasetsDir();
   syncGeneratedRegistry();
 
   const app = express();
@@ -9273,6 +9140,7 @@ async function startServer() {
       dataFile: path.relative(PROJECT_ROOT, DATA_FILE),
       audioDir: path.relative(PROJECT_ROOT, AUDIO_DIR),
       sfxDir: path.relative(PROJECT_ROOT, SFX_DIR),
+      mapDatasetsDir: path.relative(PROJECT_ROOT, MAP_DATASETS_DIR),
       sfxCatalog: Array.from(SFX_CATALOG_IDS),
     });
   });
@@ -9894,6 +9762,15 @@ async function startServer() {
   app.put('/api/project', handleSaveProject);
   app.post('/api/project', handleSaveProject);
 
+  app.get('/api/map-datasets', (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      ok: true,
+      directory: path.relative(PROJECT_ROOT, MAP_DATASETS_DIR),
+      datasets: listMapDatasets(),
+    });
+  });
+
   app.get('/api/user-assets', (_req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
     res.json({
@@ -9924,7 +9801,7 @@ async function startServer() {
         role: typeof req.query.role === 'string' ? req.query.role : undefined,
         note: typeof req.query.note === 'string' ? req.query.note : undefined,
       });
-      if (!result.ok) {
+      if ('status' in result && 'error' in result) {
         res.status(result.status).json({ error: result.error });
         return;
       }
@@ -9990,6 +9867,7 @@ async function startServer() {
       captionStyle?: unknown;
       captionColors?: unknown;
       captionBottomOffset?: unknown;
+      captionSize?: unknown;
       wordsPerScreen?: unknown;
       captionsEnabled?: unknown;
       respectSafeZone?: unknown;
@@ -10149,6 +10027,12 @@ async function startServer() {
       studioSettings.captionBottomOffset = normalizeCaptionBottomOffset(
         body.captionBottomOffset,
         studioSettings.captionBottomOffset,
+      );
+    }
+    if (body.captionSize !== undefined) {
+      studioSettings.captionSize = normalizeCaptionSize(
+        body.captionSize,
+        studioSettings.captionSize,
       );
     }
     if (typeof body.sfxEnabled === 'boolean') {
@@ -10884,6 +10768,17 @@ async function startServer() {
     if (target === '90') {
       return { min: 195, max: 215, target: 205, sentences: '10 to 12' };
     }
+    const seconds = Number(target);
+    if (Number.isFinite(seconds) && seconds > 0) {
+      const targetWords = Math.max(5, Math.round(seconds * 2.2));
+      const sentences = Math.max(1, Math.round(seconds / 4));
+      return {
+        min: Math.max(4, Math.round(targetWords * 0.85)),
+        max: Math.round(targetWords * 1.15),
+        target: targetWords,
+        sentences: `${sentences} to ${sentences + 1}`,
+      };
+    }
     return { min: 125, max: 145, target: 135, sentences: '7 to 8' };
   }
 
@@ -11234,17 +11129,23 @@ async function startServer() {
       body.brandKit && typeof body.brandKit === 'object'
         ? normalizeBrandKit(body.brandKit)
         : null;
-    const wcag = resolveWcagPalette({
+    const colorResolution = resolveSceneColors({
       bgColor: brandForPrompt?.bgColor ?? aiDesign.bgColor,
+      primaryColor: brandForPrompt?.primaryColor,
       accentColor: brandForPrompt?.accentColor ?? aiDesign.accentColor,
+      secondaryColor: brandForPrompt?.secondaryColor,
+      textColor: brandForPrompt?.textColor,
+      surfaceColor: brandForPrompt?.secondaryColor,
       moodText: topic,
     });
-    const wcagPrompt = `${wcag.promptBlock}\nAccent=${wcag.safeAccent}; background=${wcag.bgColor}; card=${wcag.surfaceCardBg}; text=${wcag.primaryText}; muted=${wcag.secondaryText}.`;
+    const wcag = colorResolution.palette;
+    const wcagPrompt = colorResolution.scriptPrompt;
     const silentVisualMode = body.voiceoverEnabled === false;
     const sfxEnabledForScript = body.sfxEnabled !== false;
     const captionsHidden = silentVisualMode || body.captionsEnabled === false;
     const requestedUserAssets = normalizeUserAssets(body.userAssets);
     const userAssetLines = buildUserAssetPromptLines(requestedUserAssets);
+    const localMapPrompt = buildLocalMapDatasetPrompt(topic);
 
     if (!topic) {
       res.status(400).json({ error: 'يرجى إدخال موضوع الفيديو أو الفكرة أولاً.' });
@@ -11256,8 +11157,10 @@ async function startServer() {
       `The user's exact topic is: "${topic}".`,
       'Write a completely custom script for that exact topic. Do not reuse generic placeholder scenes.',
       ...(userAssetLines.length > 0 ? [...userAssetLines, ''] : []),
+      ...(localMapPrompt ? [localMapPrompt, ''] : []),
       `Create a deeply researched, non-superficial ${outputLanguage} short-form script for visualStyle="${visualStyle}" and aspectRatio="${aspectRatio}".`,
       `Design each scene for the primary ${aspectRatio} frame first, then keep it responsive: 16:9 favors a balanced horizontal two-column split (visual/chart/character beside headline and callout), 1:1 favors compact centered or split spacing with proportional type, and 9:16 favors clean vertical stacking with generous top/bottom safe zones. Never pack a scene so tightly that it clips when the aspect ratio changes.`,
+      buildSplitScreenPlanRule({ aspectRatio, userPrompt: topic }),
       `SCRIPT DEPTH MODE: ${scriptDepth}. ${depthGuidance}`,
       sceneCountRule,
       `TOTAL SPOKEN BUDGET: the combined narration across all scenes must stay within ${targetBudget.min}-${targetBudget.max} words so the spoken audio matches the selected ${targetDurationLabel}-second duration. Trim narration rather than exceeding the ceiling.`,
@@ -11309,7 +11212,7 @@ async function startServer() {
       '- "camera": one of "slow-zoom-in", "slow-zoom-out", "pan-left", "pan-right", "push-in", "static" — vary the camera motion',
       '- "backgroundPreset": optionally one of "animated-mesh", "kinetic-grid", "floating-orbs", "deep-wave", "particle-field", "editorial-paper", "neon-cyber" — never repeat the same background in consecutive scenes',
       `- "sfxId": default to "none". Attach any fitting primary SFX from the full installed library when it matches a real visual action: ${SFX_LIBRARY_LIST}. Never use an unsolicited victory chime or fanfare at the very end unless the user prompt explicitly asks for one.`,
-      '- "sfxCues": optional array of as many event-synced cues as the scene needs (no fixed cap), e.g. [{"frameOffset": 12, "sound": "type-tick"}, {"frameOffset": 34, "sound": "pop-soft"}]. Choose any sound id from the full installed SFX library for text/typing, UI clicks/toggles, charts/data, card entrances, impacts, risers, whooshes, and transitions. Keep the mix natural and avoid an unsolicited fanfare at the ending.',
+      '- "sfxCues": optional array of as many frame-synced cues as the scene needs (no fixed cap), using frameOffset = Math.round(seconds * fps) relative to the scene start, e.g. [{"frameOffset": 12, "sound": "type-tick"}, {"frameOffset": 34, "sound": "pop-soft"}]. Pair cues with concrete beats: text/typing, UI clicks/toggles, chart/data reveals, card/object entrances, camera push/pan peaks, marker/step reveals, impacts, risers, whooshes, and mid-scene transitions. Keep the mix subtle and avoid an unsolicited fanfare at the ending.',
       '- "sfxAt": primary trigger offset in seconds (0.12 to 1.2 only) when sfxId is not "none"; keep it early in the scene with at least 0.5s of breathing room before the end.',
       `- "durationSec": number between ${scriptDepth === 'condensed' ? '3.5 and 4.5' : '4 and 5.5'} (the render pipeline will replace it with the measured ElevenLabs MP3 duration)`,
       'Output the JSON array only. It must contain no commentary, no markdown, and no repeated scenes.',
@@ -11515,6 +11418,7 @@ async function startServer() {
         topic,
         scriptLanguage === 'ar' ? 'ar' : 'en',
         scriptDepth,
+        aspectRatio,
       ),
     );
     res.json({
@@ -11550,16 +11454,19 @@ async function startServer() {
     durationLabel: string,
     aspectRatio: string,
     languageName: string,
+    fps: number,
+    direction: string,
   ): string =>
     [
       `Create a ${durationLabel}-second ${aspectRatio} short-form motion-graphics video about the following idea: ${idea}`,
       '',
+      `HARD CONSTRAINTS (never change): durationSeconds=${durationLabel}; aspectRatio=${aspectRatio}; fps=${fps}; language=${languageName}; direction=${direction}.`,
       'Audience: people who care about the idea and need a fast, concrete payoff.',
       'Hook: open with a bold, specific tension or surprising claim in the first 2 seconds — no generic introduction.',
       'Narrative: move from tension to a concrete mechanism or demonstration, then land a clear takeaway.',
-      'Scene plan: 5–7 distinct beats with one idea each; vary full-bleed kinetic type, a diagram/data beat, a comparison, a product/UI moment, and a closing call-to-action.',
+      'Scene plan: 5–7 distinct beats with one idea each; label every beat explicitly with "SCENE 1 —", "SCENE 2 —", "SCENE 3 —" so the scene splitter can preserve each beat.',
       'Visual direction: rich custom motion graphics, layered parallax depth, topic-specific SVG diagrams, precise charts, and smooth spring choreography. Avoid generic cards, progress bars, and repeated skeletons.',
-      `On-screen copy language: ${languageName}. Keep all labels in that language and respect the correct text direction.`,
+      `On-screen copy language: ${languageName}. Keep all labels in that language and respect the ${direction} text direction.`,
       'Pacing: energetic, readable, and continuous — every scene needs an entrance, an idle beat, and a state change.',
       'Asset handling: if uploaded logos are present, reveal them in the intro or outro; if screenshots are present, show them in a dedicated 2.5D UI showcase. Never omit an uploaded asset.',
     ].join('\n');
@@ -11571,8 +11478,11 @@ async function startServer() {
       modelId?: unknown;
       targetDuration?: unknown;
       aspectRatio?: unknown;
+      fps?: unknown;
+      direction?: unknown;
       scriptLanguage?: unknown;
       language?: unknown;
+      voiceoverEnabled?: unknown;
       userAssets?: unknown;
     };
     const uiLanguage = requestUiLanguage(req);
@@ -11601,8 +11511,20 @@ async function startServer() {
       body.aspectRatio === '16:9' || body.aspectRatio === '1:1' || body.aspectRatio === '9:16'
         ? body.aspectRatio
         : studioSettings.aspectRatio;
+    const requestedFps = Number(body.fps);
+    const fps =
+      requestedFps === 30 || requestedFps === 60
+        ? requestedFps
+        : studioSettings.fps;
+    const languageDirection = getVideoLanguage(scriptLanguage).dir.toUpperCase();
+    const direction =
+      body.direction === 'LTR' || body.direction === 'RTL'
+        ? body.direction
+        : languageDirection;
+    const visualOnlyMode = body.voiceoverEnabled === false;
     const requestedUserAssets = normalizeUserAssets(body.userAssets);
     const userAssetLines = buildUserAssetPromptLines(requestedUserAssets);
+    const localMapPrompt = buildLocalMapDatasetPrompt(idea);
     const providerCandidate =
       typeof body.provider === 'string' ? body.provider : studioSettings.aiProvider;
     const requestedProvider = AI_PROVIDER_IDS.has(providerCandidate as AiProviderId)
@@ -11617,24 +11539,37 @@ async function startServer() {
       'You are a senior creative director and prompt engineer for an AI motion-graphics video studio.',
       'Turn the user idea into ONE complete MASTER PROMPT that another AI scene generator can execute directly.',
       'Return ONLY the master prompt text. No markdown fences, no commentary, no bullet-less vague summary.',
+      'These are HARD, non-negotiable active top-bar settings. Copy them exactly and never contradict them anywhere in the master prompt:',
+      `- durationSeconds: ${durationLabel}; aspectRatio: ${aspectRatio}; fps: ${fps}; language: ${languageName}; direction: ${direction}.`,
       'The master prompt MUST specify:',
-      `- Objective and core message, the target audience, and the exact ${durationLabel}-second duration.`,
-      `- Format: ${aspectRatio} short-form video with a strong 2-second hook, clear narrative arc, and a concrete takeaway.`,
+      `- Objective and core message, the target audience, and the exact durationSeconds=${durationLabel}.`,
+      `- Format: ${aspectRatio} short-form video at ${fps}fps with a strong 2-second hook, clear narrative arc, and a concrete takeaway.`,
       `- Delivery pacing: ${studioSettings.scriptPacing}; match the scene count and cut rhythm to that pace.`,
-      `- A scene-by-scene beat sheet with approximate seconds, one distinct visual idea per scene, and no repeated layout skeleton.`,
-      `- Visual direction: topic-specific metaphors, diagrams, data visualization, kinetic typography, layered parallax, continuous motion, and deliberate color usage.`,
+      '- A scene-by-scene beat sheet with approximate seconds, one distinct visual idea per scene, and no repeated layout skeleton.',
+      '- EXPLICIT SCENE MARKERS: every beat must start on a new line with "SCENE 1 —", "SCENE 2 —", "SCENE 3 —" (continuing in order) so the renderer can split each beat into its own Scene{N}.tsx file. Never hide multiple beats inside one paragraph.',
+      visualOnlyMode
+        ? '- Visual-only mode is active: define every SCENE marker explicitly so even a very short video keeps its multi-beat split instead of collapsing into one scene.'
+        : '- Preserve the explicit SCENE markers even when voiceover is enabled; they are the authoritative scene boundaries.',
+      `- Visual direction: topic-specific metaphors, diagrams, data visualization, kinetic typography, layered parallax, continuous motion, use real installed icon/map/chart/shape libraries discovered by the host, StickmanRig characters for human action, and deliberate color usage.`,
       '- Hard prohibition on generic progress-bar/checklist/KPI-card filler unless the idea is genuinely about measurement.',
-      `- On-screen copy language: ${languageName}; respect its text direction and never leave English placeholders when the video language is not English.`,
+      `- On-screen copy language: ${languageName}; respect ${direction} text direction and never leave English placeholders when the video language is not English.`,
+      scriptLanguage === 'en'
+        ? '- The video language is English: every visible label and scene caption must be English. Never use Arabic text anywhere in the video copy.'
+        : `- The video language is ${languageName}: never use Arabic copy unless the selected language is Arabic, and never leave English placeholders.`,
       '- Asset handling: uploaded logos get an intro/outro hero reveal; uploaded screenshots get a dedicated glassmorphic 2.5D UI showcase. Never omit an uploaded asset.',
-      'Write the prompt in English for maximum model reliability, but clearly state the on-screen copy language.',
+      'Write the prompt in English for maximum model reliability, but clearly state the on-screen copy language and SCENE markers.',
       ...(userAssetLines.length > 0 ? ['', ...userAssetLines] : []),
+      ...(localMapPrompt ? ['', localMapPrompt] : []),
     ].join('\n');
 
     const userPrompt = [
       `User idea: ${idea}`,
+      `HARD top-bar settings — durationSeconds=${durationLabel}; aspectRatio=${aspectRatio}; fps=${fps}; language=${languageName}; direction=${direction}. Do not change them.`,
       `Target duration: ${durationLabel} seconds`,
       `Aspect ratio: ${aspectRatio}`,
-      `On-screen language: ${languageName}`,
+      `Frame rate: ${fps}fps`,
+      `On-screen language: ${languageName} (${direction})`,
+      'Use explicit SCENE 1, SCENE 2, SCENE 3… markers for every beat.',
       requestedUserAssets.length > 0
         ? `Uploaded assets: ${requestedUserAssets
             .map((asset) => `${asset.role} (${asset.originalName || asset.filename})`)
@@ -11689,7 +11624,14 @@ async function startServer() {
       return;
     }
 
-    const prompt = buildLocalMasterPrompt(idea, durationLabel, aspectRatio, languageName);
+    const prompt = buildLocalMasterPrompt(
+      idea,
+      durationLabel,
+      aspectRatio,
+      languageName,
+      fps,
+      direction,
+    );
     res.json({
       prompt,
       source: 'template',
@@ -11806,11 +11748,15 @@ async function startServer() {
     );
     const aspectRatio =
       typeof body.aspectRatio === 'string' ? body.aspectRatio : '9:16';
-    const wcag = resolveWcagPalette({
+    const wcag = resolveSceneColors({
       bgColor: brandKit.bgColor,
+      primaryColor: brandKit.primaryColor,
       accentColor: brandKit.accentColor,
+      secondaryColor: brandKit.secondaryColor,
+      textColor: brandKit.textColor,
+      surfaceColor: brandKit.secondaryColor,
       moodText: instruction,
-    });
+    }).palette;
 
     const promptTargets = orderedTargets.map((sceneIndex, order) => {
       const scene = scenes[sceneIndex];
@@ -11848,14 +11794,16 @@ async function startServer() {
       'Preserve every non-target scene exactly as-is. Never touch narration, title, durationSec, audio files, audioSrc, audioDataUrl, or audioDuration.',
       'Only update surgical visual fields: pose, visualType, visualLabel, visualValue, visualPrompt, visualSvg, layout, camera, background, backgroundPreset, visualKeywords, motif, showCharacter, customCodeBrief, characters, characterLayout, ambientScene, sfxCues, sfxAt.',
       'Keep the overall video duration identical. Do not change durationSec.',
-      'For Custom TSX updates, include a complete self-contained TSX module in "tsxCode". Import ONLY from "react" and "remotion". Declare the Props type inline. Do NOT import icon libraries, animation libraries, @remotion/* subpackages, internal components, SmartIcon, SilhouetteActor, Stickman, Depth25D, SceneSfx, "./index", or "./types". Draw every icon, symbol, device, map, chart, and human figure as clean inline <svg>. Never use <img>, <Img>, <video>, <audio>, staticFile(), CSS url(), data:image, external URLs, fs, path, child_process, os, net, http, https, process, eval, new Function, fetch, XMLHttpRequest, WebSocket, require(), dynamic import(), or dangerouslySetInnerHTML.',
+      `For Custom TSX updates, include a complete self-contained TSX module in "tsxCode". ${buildSceneImportRule()} Prefer "../components/StickmanRig" for human action. Do NOT import shared types, SFX components, or Node builtins. Never use <img>, <Img>, <video>, <audio>, staticFile(), external or local-file CSS url(), external URLs, protocol-relative // URLs, fs, path, child_process, os, net, http, https, process, eval, new Function, fetch, XMLHttpRequest, WebSocket, require(), dynamic import(), or dangerouslySetInnerHTML. Standard SVG <defs>/<linearGradient>/<radialGradient>/<clipPath>/<mask>, internal url(#id) paint references, and inline data:image/... URIs are allowed.`,
       'The TSX module must export exactly one named component with the same component name as the existing generatedComponent when provided.',
-      'Declare a local Props type that includes at least: accentColor, secondaryColor, surfaceColor, surfaceAltColor, bgColor, textColor, mutedColor, characterBody, characterFace, characterAccent, characterShadow (all string), isRtl (boolean), language (string), optional title/text/keywords/data/showCharacter, and durationInFrames (number). The composition always supplies these.',
+      'Declare a local Props type that includes at least: primaryColor, primaryOnColor, accentColor, accentOnColor, accentOnSurfaceColor, secondaryColor, secondaryOnColor, surfaceColor, surfaceOnColor, surfaceAltColor, surfaceAltOnColor, surfaceBorderColor, bgColor, textColor, mutedColor, characterBody, characterFace, characterAccent, characterShadow (all string), isRtl (boolean), language (string), optional title/text/keywords/data/showCharacter, and durationInFrames (number). The composition always supplies these.',
       'Use useCurrentFrame(), useVideoConfig(), spring(), and interpolate() so the segment stays animated. Set direction from props.isRtl for every language, not only Arabic.',
       `Prioritize the requested aspect ratio (${aspectRatio}) while keeping the TSX responsive: read width/height from useVideoConfig(), derive isLandscape = width > height and isSquare = width === height, and use percentage/flex containers with minHeight 0 so switching to 9:16, 16:9, or 1:1 never clips or overflows.`,
       'For 16:9 use a two-column split with maxHeight 72% and at least 64px/48px safe padding; for 1:1 use compact centered/split spacing; for 9:16 use vertical stacking with at least 80px top and 112px bottom safe zones.',
       'Reserve the bottom 22% for captions. Use as many event-synced SFX cues per scene as the visual actions warrant (no fixed cap), choosing any fitting id from the full installed SFX library with sfxCues frameOffset values relative to the scene start. Sync text/typing to ticks, UI/card entrances to clicks/pops, charts/data to ticks or reveals, and mid-scene transitions to whooshes. Never place an unsolicited victory chime or fanfare at the ending unless the user explicitly requested it.',
       VISUAL_QUALITY_CONTRACT,
+      STRICT_CENTERING_RULES,
+      buildSplitScreenRules({ aspectRatio, userPrompt: instruction }),
       wcag.promptBlock,
     ].join('\n');
 
@@ -11956,7 +11904,9 @@ async function startServer() {
           isValidGeneratedComponentName(scene.generatedComponent)
             ? scene.generatedComponent
             : makeGeneratedComponentName(scene.id, sceneIndex);
-        const sanitized = sanitizeGeneratedTsx(tsxCode, componentName);
+        const sanitized = sanitizeGeneratedTsx(tsxCode, componentName, {
+          allowInternalComponents: true,
+        });
         if (!sanitized.ok) {
           tsxErrors.push(
             `${scene.id}: ${sanitized.errors.slice(0, 4).join(' | ')}`,
@@ -12001,6 +11951,7 @@ async function startServer() {
         const written = writeGeneratedComponentFile(
           update.componentName,
           update.code,
+          { allowInternalComponents: true },
         );
         if (!written.ok) {
           tsxErrors.push(
@@ -12289,6 +12240,7 @@ async function startServer() {
       captionAnimationStyle?: unknown;
       captionColors?: unknown;
       captionBottomOffset?: unknown;
+      captionSize?: unknown;
       enable25D?: unknown;
       cleanBrollMode?: unknown;
       respectSafeZone?: unknown;
@@ -12432,6 +12384,12 @@ async function startServer() {
         studioSettings.captionBottomOffset,
       DEFAULT_CAPTION_BOTTOM_OFFSET,
     );
+    const captionSize = normalizeCaptionSize(
+      body.captionSize ??
+        (tweakInstruction ? project?.captionSize : undefined) ??
+        studioSettings.captionSize,
+      DEFAULT_CAPTION_SIZE,
+    );
     const enable25D = body.enable25D === true;
     const cleanBrollMode = tweakInstruction
       ? typeof body.cleanBrollMode === 'boolean'
@@ -12439,11 +12397,11 @@ async function startServer() {
         : Boolean(project?.cleanBrollMode)
       : body.cleanBrollMode === true;
     const respectSafeZone =
-      typeof body.respectSafeZone === 'boolean'
+      (typeof body.respectSafeZone === 'boolean'
         ? body.respectSafeZone
         : tweakInstruction
           ? Boolean(project?.respectSafeZone)
-          : aspectRatio === '9:16';
+          : aspectRatio === '9:16') && aspectRatio === '9:16';
     const scenes =
       tweakInstruction && project
         ? project.scenes
@@ -12552,6 +12510,7 @@ async function startServer() {
       captionAnimationStyle,
       captionColors,
       captionBottomOffset,
+      captionSize,
       wordsPerScreen: project?.wordsPerScreen || studioSettings.wordsPerScreen,
       captionsEnabled,
       enable25D,
@@ -12977,6 +12936,20 @@ async function startServer() {
           clearInterval(codeProgressTimer);
         }
         throwIfExportCancelled(job.id);
+
+        const preValidationSanitize = sanitizeGeneratedSceneFiles(
+          listGeneratedSceneComponentNames(),
+        );
+        if (preValidationSanitize.changed.length > 0) {
+          sendLog(
+            'code',
+            'info',
+            tr(
+              `تم تطبيق الإصلاح التلقائي قبل التحقق على ${preValidationSanitize.changed.join(', ')}.`,
+              `Applied deterministic pre-validation fixes to ${preValidationSanitize.changed.join(', ')}.`,
+            ),
+          );
+        }
 
         const sanitizedSfxFiles = sanitizeGeneratedSfxFiles();
         if (sanitizedSfxFiles.length > 0) {
@@ -13420,6 +13393,7 @@ async function startServer() {
       captionStyle?: unknown;
       captionColors?: unknown;
       captionBottomOffset?: unknown;
+      captionSize?: unknown;
       wordsPerScreen?: unknown;
       captionsEnabled?: unknown;
       uiLanguage?: unknown;
@@ -13459,6 +13433,7 @@ async function startServer() {
         typeof brandRaw.watermark === 'string' ? brandRaw.watermark.trim().slice(0, 60) : '',
       watermarkEnabled: brandRaw.watermarkEnabled !== false,
       watermarkPosition: normalizeWatermarkPosition(brandRaw.watermarkPosition),
+      watermarkSize: normalizeWatermarkSize(brandRaw.watermarkSize),
     };
 
     const { elevenlabsKey } = resolveApiKeys(req);
@@ -13494,9 +13469,9 @@ async function startServer() {
     const renderAspectRatio =
       typeof body.aspectRatio === 'string' ? body.aspectRatio : '9:16';
     const respectSafeZone =
-      typeof body.respectSafeZone === 'boolean'
+      (typeof body.respectSafeZone === 'boolean'
         ? body.respectSafeZone
-        : renderAspectRatio === '9:16';
+        : renderAspectRatio === '9:16') && renderAspectRatio === '9:16';
     const job: RenderJob = {
       id: jobId,
       createdAt: Date.now(),
@@ -13552,6 +13527,9 @@ async function startServer() {
       ),
       captionBottomOffset: normalizeCaptionBottomOffset(
         body.captionBottomOffset ?? studioSettings.captionBottomOffset,
+      ),
+      captionSize: normalizeCaptionSize(
+        body.captionSize ?? studioSettings.captionSize,
       ),
       wordsPerScreen: normalizeWordsPerScreen(
         body.wordsPerScreen,
@@ -13624,6 +13602,7 @@ async function startServer() {
       captionAnimationStyle: job.captionAnimationStyle,
       captionColors: job.captionColors,
       captionBottomOffset: job.captionBottomOffset,
+      captionSize: job.captionSize,
       wordsPerScreen: job.wordsPerScreen,
       captionsEnabled: job.captionsEnabled,
       respectSafeZone: job.respectSafeZone,

@@ -48,7 +48,9 @@ import type { RenderedVideoResult } from './utils/remotionRenderer';
 import {
   DEFAULT_CAPTION_BOTTOM_OFFSET,
   DEFAULT_CAPTION_COLORS,
+  DEFAULT_CAPTION_SIZE,
   normalizeCaptionBottomOffset,
+  normalizeCaptionSize,
   resolveCaptionStyle,
 } from './utils/captionColors';
 import {
@@ -59,6 +61,7 @@ import {
   showDesktopNotification,
   type NotificationPermissionState,
 } from './utils/notifications';
+import { DEFAULT_WATERMARK_SIZE, normalizeWatermarkSize } from './utils/watermark';
 
 type Translator = (ar: string, en: string) => string;
 
@@ -110,6 +113,7 @@ const RESPECT_SAFE_ZONE_STORAGE_KEY = 'zoedit-studio-respect-safe-zone-v1';
 const CAPTION_STORAGE_KEY = 'zoedit-studio-caption-settings-v1';
 const WORKSPACE_LAYOUT_KEY = 'zoedit-studio-workspace-layout-v2';
 const WORKSPACE_SETTINGS_KEY = 'zoedit-studio-workspace-settings-v1';
+const RESET_PENDING_STORAGE_KEY = 'zoedit-studio-reset-pending-v1';
 
 const LEGACY_STORAGE_PREFIX = ['zof', 'studio'].join('-');
 const STORAGE_SUFFIXES = [
@@ -182,6 +186,7 @@ interface StoredCaptionSettings {
   style: CaptionAnimationStyle;
   colors: CaptionColors;
   bottomOffset: number;
+  size: number;
 }
 
 function readStoredCaptionSettings(): StoredCaptionSettings | null {
@@ -193,6 +198,7 @@ function readStoredCaptionSettings(): StoredCaptionSettings | null {
       style?: unknown;
       colors?: Partial<Record<keyof CaptionColors, unknown>>;
       bottomOffset?: unknown;
+      size?: unknown;
     };
     const style = resolveCaptionStyle(
       CAPTION_STYLE_VALUES.includes(parsed.style as CaptionAnimationStyle)
@@ -227,6 +233,7 @@ function readStoredCaptionSettings(): StoredCaptionSettings | null {
         parsed.bottomOffset,
         DEFAULT_CAPTION_BOTTOM_OFFSET
       ),
+      size: normalizeCaptionSize(parsed.size, DEFAULT_CAPTION_SIZE),
     };
   } catch {
     return null;
@@ -365,6 +372,7 @@ const DEFAULT_BRAND_KIT: BrandKit = {
   watermark: '@ZoeditStudio',
   watermarkEnabled: true,
   watermarkPosition: 'top-left',
+  watermarkSize: DEFAULT_WATERMARK_SIZE,
 };
 
 const VOICE_PROVIDER_VALUES: VoiceProviderId[] = ['edge', 'piper', 'elevenlabs'];
@@ -464,18 +472,6 @@ function readStoredUserAssets(value: unknown): UserAsset[] {
   return result;
 }
 
-const EXPORT_DURATION_VALUES: ExportTargetDuration[] = [
-  '3',
-  '5',
-  '8',
-  '12',
-  '15',
-  '30',
-  '45',
-  '60',
-  '90',
-  'auto',
-];
 const ASPECT_RATIO_VALUES: AspectRatio[] = ['9:16', '16:9', '1:1'];
 const FPS_VALUES: FpsOption[] = [30, 60];
 const WATERMARK_POSITION_VALUES: Array<NonNullable<BrandKit['watermarkPosition']>> = [
@@ -493,6 +489,7 @@ type StoredWorkspaceSettings = {
   voiceConfig?: VoiceoverConfig;
   userAssets?: UserAsset[];
   captionsEnabled?: boolean;
+  captionSize?: number;
   sfx?: SfxConfig;
   enable25D?: boolean;
   cleanBrollMode?: boolean;
@@ -533,6 +530,10 @@ function readStoredBrandKit(value: unknown): BrandKit | null {
       BrandKit['watermarkPosition']
     >;
   }
+  next.watermarkSize = normalizeWatermarkSize(
+    record.watermarkSize,
+    DEFAULT_WATERMARK_SIZE,
+  );
   return next;
 }
 
@@ -545,8 +546,13 @@ function readStoredWorkspaceSettings(): StoredWorkspaceSettings | null {
     if (!parsed || typeof parsed !== 'object') return null;
     const result: StoredWorkspaceSettings = {};
 
-    if (EXPORT_DURATION_VALUES.includes(parsed.targetDuration as ExportTargetDuration)) {
-      result.targetDuration = parsed.targetDuration as ExportTargetDuration;
+    if (
+      parsed.targetDuration === 'auto' ||
+      (typeof parsed.targetDuration === 'string' &&
+        /^\d{1,3}(?:\.\d+)?$/.test(parsed.targetDuration) &&
+        Number(parsed.targetDuration) > 0)
+    ) {
+      result.targetDuration = String(parsed.targetDuration) as ExportTargetDuration;
     }
     if (ASPECT_RATIO_VALUES.includes(parsed.aspectRatio as AspectRatio)) {
       result.aspectRatio = parsed.aspectRatio as AspectRatio;
@@ -593,6 +599,9 @@ function readStoredWorkspaceSettings(): StoredWorkspaceSettings | null {
     if (typeof parsed.captionsEnabled === 'boolean') {
       result.captionsEnabled = parsed.captionsEnabled;
     }
+    if (parsed.captionSize !== undefined) {
+      result.captionSize = normalizeCaptionSize(parsed.captionSize);
+    }
     if (parsed.sfx && typeof parsed.sfx === 'object') {
       const sfxRecord = parsed.sfx as Record<string, unknown>;
       result.sfx = {
@@ -630,6 +639,83 @@ const DEFAULT_PROMPT_EN =
   'How to create short educational videos with AI and double engagement';
 
 const EMPTY_VOICEOVER_BEHAVIORS: EmptyVoiceoverBehavior[] = ['ask', 'auto', 'silent'];
+
+type ParsedPromptSettings = {
+  duration?: ExportTargetDuration;
+  aspectRatio?: AspectRatio;
+  fps?: FpsOption;
+  language?: ScriptLanguage;
+};
+
+function parseExplicitPromptSettings(
+  text: string,
+  allowCasualLanguage = false,
+): ParsedPromptSettings {
+  if (!text.trim()) return {};
+  const result: ParsedPromptSettings = {};
+  const keyedDuration = text.match(
+    /(?:durationSeconds|duration_seconds|totalDuration|total[_ ]duration|duration|المدة(?:\s+الإجمالية)?)\s*[:=]?\s*(\d{1,3}(?:\.\d+)?)(?!\s*[-–]\s*\d)\s*(?:s\b|sec\b|seconds?\b|ثانية|ثواني|ثوان|ث)?/iu,
+  );
+  const contextualDuration = text.match(
+    /(?:make it|make the video|video(?:\s+length)?|total(?:\s+length)?|exact(?:\s+length)?|target(?:\s+length)?|length|duration|المدة|مدة)\s*(?:of|is|=|:)?\s*(\d{1,3}(?:\.\d+)?)(?!\s*[-–]\s*\d)\s*(?:s\b|sec\b|seconds?\b|ثانية|ثواني|ثوان|ث)/iu,
+  );
+  const englishDuration = text.match(/(\d{1,3}(?:\.\d+)?)\s*(?:seconds?|secs?|s)\b/iu);
+  const arabicDuration = text.match(
+    /(\d{1,3}(?:\.\d+)?)\s*(?:ثانية|ثواني|ثوان|ث)(?![\u0600-\u06FF])/u,
+  );
+  const shortBareDuration =
+    !allowCasualLanguage && text.trim().length <= 120
+      ? englishDuration || arabicDuration
+      : null;
+  const durationMatch =
+    keyedDuration ||
+    contextualDuration ||
+    (allowCasualLanguage ? englishDuration || arabicDuration : shortBareDuration);
+  if (durationMatch) {
+    const seconds = Math.round(Number(durationMatch[1]));
+    if (Number.isFinite(seconds) && seconds > 0) {
+      result.duration = String(Math.min(600, seconds)) as ExportTargetDuration;
+    }
+  }
+
+  if (/\b16\s*[:x×]\s*9\b/i.test(text)) {
+    result.aspectRatio = '16:9';
+  } else if (/\b9\s*[:x×]\s*16\b/i.test(text)) {
+    result.aspectRatio = '9:16';
+  } else if (/\b1\s*[:x×]\s*1\b/i.test(text)) {
+    result.aspectRatio = '1:1';
+  }
+
+  const fpsMatch =
+    text.match(/\b(30|60)\s*fps\b/i) ||
+    text.match(/\bfps\s*[:=]?\s*(30|60)\b/i) ||
+    text.match(/(30|60)\s*(?:فريم|فريماً|إطار|اطار)/i);
+  if (fpsMatch) {
+    result.fps = Number(fpsMatch[1]) as FpsOption;
+  }
+
+  const languageKeyed = text.match(
+    /(?:on-screen|video|copy|spoken|target)?\s*language\s*[:=]\s*(english|arabic|en|ar|الإنجليزية|الانجليزية|العربية)/iu,
+  );
+  const casualLanguage =
+    allowCasualLanguage &&
+    text.match(
+      /(?:^|[\s(])(english|arabic|الإنجليزية|الانجليزية|إنجليزي|انجليزي|العربية|عربي|عربى)(?=$|[\s).,;:!?])/iu,
+    );
+  const rtlDirection = /\bRTL\b|من\s+اليمين\s+إلى\s+اليسار/iu.test(text);
+  const ltrDirection = /\bLTR\b|من\s+اليسار\s+إلى\s+اليمين/iu.test(text);
+  const languageMatch = languageKeyed || casualLanguage;
+  if (languageMatch) {
+    const value = languageMatch[1]?.toLowerCase() ?? '';
+    result.language = /en|english|إنجليز|انجليز/.test(value) ? 'en' : 'ar';
+  } else if (ltrDirection) {
+    result.language = 'en';
+  } else if (rtlDirection) {
+    result.language = 'ar';
+  }
+
+  return result;
+}
 
 function readStoredVideoIdea(): string {
   if (typeof window === 'undefined') return '';
@@ -708,6 +794,23 @@ export default function App() {
   const [initialWorkspaceSettings] = useState<StoredWorkspaceSettings | null>(
     readStoredWorkspaceSettings
   );
+  const [pendingPreferenceReset] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    try {
+      return window.localStorage.getItem(RESET_PENDING_STORAGE_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
+
+  useEffect(() => {
+    if (!pendingPreferenceReset) return;
+    try {
+      window.localStorage.removeItem(RESET_PENDING_STORAGE_KEY);
+    } catch {
+      // localStorage can be unavailable in private mode.
+    }
+  }, [pendingPreferenceReset]);
 
   const [selectedAiProvider, setSelectedAiProvider] = useState<AiProviderId>(
     initialWorkspaceSettings?.selectedAiProvider ?? 'opencode-free'
@@ -734,6 +837,8 @@ export default function App() {
     return window.localStorage.getItem(SCRIPT_STORAGE_KEY) || '';
   });
   const [videoIdea, setVideoIdea] = useState<string>(readStoredVideoIdea);
+  const initialPromptRef = useRef(masterPrompt);
+  const initialIdeaRef = useRef(videoIdea);
   const [emptyScriptPreference, setEmptyScriptPreference] =
     useState<EmptyVoiceoverBehavior>(readStoredEmptyVoiceoverBehavior);
   const [isGeneratingScript, setIsGeneratingScript] = useState(false);
@@ -795,6 +900,12 @@ export default function App() {
   );
   const [captionBottomOffset, setCaptionBottomOffset] = useState<number>(
     () => storedCaptionSettings?.bottomOffset ?? DEFAULT_CAPTION_BOTTOM_OFFSET
+  );
+  const [captionSize, setCaptionSize] = useState<number>(
+    () =>
+      storedCaptionSettings?.size ??
+      initialWorkspaceSettings?.captionSize ??
+      DEFAULT_CAPTION_SIZE
   );
   const [enable25D, setEnable25D] = useState<boolean>(
     () => initialWorkspaceSettings?.enable25D ?? readStoredDepth25D()
@@ -881,6 +992,36 @@ export default function App() {
     []
   );
 
+  const handleResetPreferences = useCallback(() => {
+    const confirmed = window.confirm(
+      t(
+        'هل تريد حذف كل الإعدادات المحفوظة وإعادة الضبط الافتراضي؟ لن يتم حذف البرومبت أو السكربت.',
+        'Reset all saved preferences to their defaults? Your prompt and script will be kept.'
+      )
+    );
+    if (!confirmed) return;
+    try {
+      const keys = [
+        WORKSPACE_SETTINGS_KEY,
+        WORKSPACE_LAYOUT_KEY,
+        CAPTION_STORAGE_KEY,
+        PALETTE_STORAGE_KEY,
+        SFX_STORAGE_KEY,
+        DEPTH_25D_STORAGE_KEY,
+        RESPECT_SAFE_ZONE_STORAGE_KEY,
+        'zoedit-studio-lang',
+      ];
+      for (const key of keys) {
+        window.localStorage.removeItem(key);
+        window.localStorage.removeItem(`${LEGACY_STORAGE_PREFIX}-${key.replace('zoedit-studio-', '')}`);
+      }
+      window.localStorage.setItem(RESET_PENDING_STORAGE_KEY, 'true');
+    } catch {
+      // localStorage can be unavailable in private mode.
+    }
+    window.location.reload();
+  }, [t]);
+
   useEffect(() => {
     if (!isRendering) return;
     const handleBeforeUnload = (event: BeforeUnloadEvent) => {
@@ -897,7 +1038,8 @@ export default function App() {
     if (!data.preferences) return;
     // Local workspace settings are the source of truth on reload. Server
     // preferences only seed defaults on the very first run.
-    const useServerPreferences = initialWorkspaceSettings === null;
+    const useServerPreferences =
+      initialWorkspaceSettings === null && !pendingPreferenceReset;
     if (useServerPreferences) {
       if (data.preferences.provider) setSelectedAiProvider(data.preferences.provider);
       if (data.preferences.modelId) setSelectedAiModel(data.preferences.modelId);
@@ -938,6 +1080,8 @@ export default function App() {
                   preferredBrandKit.watermarkEnabled ?? prev.watermarkEnabled,
                 watermarkPosition:
                   preferredBrandKit.watermarkPosition ?? prev.watermarkPosition,
+                watermarkSize:
+                  preferredBrandKit.watermarkSize ?? prev.watermarkSize,
               }
             : { ...prev, ...preferredBrandKit }
         );
@@ -955,21 +1099,26 @@ export default function App() {
         setRespectSafeZone(data.preferences.respectSafeZone);
       }
     }
-    if (data.preferences.captionAnimationStyle) {
-      setCaptionStyle(resolveCaptionStyle(data.preferences.captionAnimationStyle));
+    if (!storedCaptionSettings && !pendingPreferenceReset) {
+      if (data.preferences.captionAnimationStyle) {
+        setCaptionStyle(resolveCaptionStyle(data.preferences.captionAnimationStyle));
+      }
+      if (data.preferences.captionColors) {
+        setCaptionColors((prev) => ({
+          ...prev,
+          ...data.preferences?.captionColors,
+        }));
+      }
+      if (typeof data.preferences.captionBottomOffset === 'number') {
+        setCaptionBottomOffset(
+          normalizeCaptionBottomOffset(data.preferences.captionBottomOffset)
+        );
+      }
+      if (typeof data.preferences.captionSize === 'number') {
+        setCaptionSize(normalizeCaptionSize(data.preferences.captionSize));
+      }
     }
-    if (data.preferences.captionColors) {
-      setCaptionColors((prev) => ({
-        ...prev,
-        ...data.preferences?.captionColors,
-      }));
-    }
-    if (typeof data.preferences.captionBottomOffset === 'number') {
-      setCaptionBottomOffset(
-        normalizeCaptionBottomOffset(data.preferences.captionBottomOffset)
-      );
-    }
-  }, [initialWorkspaceSettings]);
+  }, [initialWorkspaceSettings, pendingPreferenceReset, storedCaptionSettings]);
 
   const refreshGeneratedScenes = useCallback(async () => {
     try {
@@ -1168,6 +1317,34 @@ export default function App() {
   }, [videoIdea]);
 
   useEffect(() => {
+    const promptChanged = masterPrompt !== initialPromptRef.current;
+    const ideaChanged = videoIdea !== initialIdeaRef.current;
+    if (!promptChanged && !ideaChanged) return;
+    const fromIdea = parseExplicitPromptSettings(videoIdea, true);
+    const fromPrompt = parseExplicitPromptSettings(masterPrompt, false);
+    const parsed = { ...fromIdea, ...fromPrompt };
+    if (parsed.duration) {
+      setTargetDuration((previous) =>
+        previous === parsed.duration ? previous : parsed.duration!,
+      );
+    }
+    if (parsed.aspectRatio) {
+      setAspectRatio((previous) =>
+        previous === parsed.aspectRatio ? previous : parsed.aspectRatio!,
+      );
+    }
+    if (parsed.fps) {
+      setFps((previous) => (previous === parsed.fps ? previous : parsed.fps!));
+    }
+    if (parsed.language) {
+      const nextLanguage = normalizeVideoLanguage(parsed.language, 'ar');
+      setScriptLanguage((previous) =>
+        previous === nextLanguage ? previous : nextLanguage,
+      );
+    }
+  }, [videoIdea, masterPrompt]);
+
+  useEffect(() => {
     try {
       window.localStorage.setItem(
         VOICEOVER_EMPTY_PREF_STORAGE_KEY,
@@ -1199,8 +1376,9 @@ export default function App() {
       style: captionStyle,
       colors: captionColors,
       bottomOffset: captionBottomOffset,
+      size: captionSize,
     });
-  }, [captionStyle, captionColors, captionBottomOffset]);
+  }, [captionStyle, captionColors, captionBottomOffset, captionSize]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -1213,6 +1391,7 @@ export default function App() {
         voiceConfig,
         userAssets,
         captionsEnabled,
+        captionSize,
         sfx,
         enable25D,
         cleanBrollMode,
@@ -1233,6 +1412,7 @@ export default function App() {
     voiceConfig,
     userAssets,
     captionsEnabled,
+    captionSize,
     sfx,
     enable25D,
     cleanBrollMode,
@@ -1342,7 +1522,8 @@ export default function App() {
         captionAnimationStyle: captionStyle,
         captionColors,
         captionBottomOffset,
-        respectSafeZone,
+        captionSize,
+        respectSafeZone: respectSafeZone && aspectRatio === '9:16',
       }),
     });
 
@@ -1521,8 +1702,12 @@ export default function App() {
           provider: selectedAiProvider,
           modelId: selectedAiModel,
           targetDuration,
+          durationSeconds: targetDuration === 'auto' ? 'auto' : Number(targetDuration),
           aspectRatio,
+          fps,
+          direction: getVideoLanguage(scriptLanguage).dir === 'rtl' ? 'RTL' : 'LTR',
           scriptLanguage,
+          voiceoverEnabled: voiceConfig.enabled,
           uiLanguage: lang,
           userAssets: userAssets.map((asset) => ({
             id: asset.id,
@@ -1742,8 +1927,9 @@ export default function App() {
           captionStyle,
           captionColors,
           captionBottomOffset,
+          captionSize,
           enable25D,
-          respectSafeZone,
+          respectSafeZone: respectSafeZone && aspectRatio === '9:16',
           voiceoverScript: effectiveVoiceoverEnabled
             ? effectiveVoiceoverScript || undefined
             : undefined,
@@ -2226,18 +2412,6 @@ export default function App() {
     }
   };
 
-  const handleSelectSceneNumber = (sceneNumber: number) => {
-    const scene = generatedScenes.find((item) => item.index === sceneNumber);
-    if (!scene) return;
-    handleSelectTimelineScene({
-      id: scene.id,
-      title: scene.title,
-      index: scene.index,
-      durationSec: scene.durationSec,
-      hasAudio: scene.hasAudio,
-    });
-  };
-
   const handleResetQuickTweakTarget = () => {
     quickTweakTargetResetRef.current = true;
     setQuickTweakTargetSceneId(null);
@@ -2354,6 +2528,7 @@ export default function App() {
       <TopHeader
         onOpenSettings={() => setSettingsOpen(true)}
         onOpenGuide={() => setGuideOpen(true)}
+        onResetPreferences={handleResetPreferences}
         onExport={() => void handleStartExport()}
         exportDisabled={isRendering || !masterPrompt.trim()}
         voiceoverEnabled={voiceConfig.enabled}
@@ -2473,6 +2648,8 @@ export default function App() {
                 onChangeCaptionColors={setCaptionColors}
                 captionBottomOffset={captionBottomOffset}
                 onChangeCaptionBottomOffset={setCaptionBottomOffset}
+                captionSize={captionSize}
+                onChangeCaptionSize={setCaptionSize}
                 voiceoverScript={voiceoverScript}
                 onChangeVoiceoverScript={setVoiceoverScript}
                 onGenerateVoiceoverScript={(options) => {
@@ -2548,11 +2725,15 @@ export default function App() {
                 captionStyle={captionStyle}
                 captionColors={captionColors}
                 captionBottomOffset={captionBottomOffset}
+                captionSize={captionSize}
                 captionsEnabled={captionsEnabled && voiceConfig.enabled}
                 watermarkEnabled={brandKit.watermarkEnabled}
                 watermarkText={brandKit.watermark}
                 watermarkPosition={brandKit.watermarkPosition ?? 'top-left'}
                 respectSafeZone={respectSafeZone}
+                enable25D={enable25D}
+                cleanBrollMode={cleanBrollMode}
+                language={scriptLanguage}
               />
             </div>
 
@@ -2570,7 +2751,6 @@ export default function App() {
                   });
                 }}
                 sceneCount={generatedSceneCount}
-                fallbackScenes={fallbackScenes}
                 targetScene={
                   quickTweakTargetScene
                     ? {
@@ -2580,7 +2760,6 @@ export default function App() {
                       }
                     : null
                 }
-                onSelectFallbackScene={handleSelectSceneNumber}
                 onResetTarget={handleResetQuickTweakTarget}
                 disabled={isRendering || generatedSceneCount === 0}
                 busy={quickTweakBusy}

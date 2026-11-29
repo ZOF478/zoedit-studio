@@ -59,6 +59,7 @@ export type CaptionConfig = {
   lead_in?: number;
   colors?: CaptionColors;
   bottom_offset?: number;
+  size?: number;
   enabled?: boolean;
 };
 
@@ -179,6 +180,7 @@ export type BrandKit = {
   watermark?: string;
   watermark_enabled?: boolean;
   watermark_position?: WatermarkPosition;
+  watermark_size?: number;
 };
 
 export type CharacterConfig = {

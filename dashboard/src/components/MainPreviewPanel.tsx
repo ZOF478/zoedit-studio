@@ -24,11 +24,15 @@ interface MainPreviewPanelProps {
   captionStyle: CaptionAnimationStyle;
   captionColors: CaptionColors;
   captionBottomOffset: number;
+  captionSize: number;
   captionsEnabled: boolean;
   watermarkEnabled: boolean;
   watermarkText: string;
   watermarkPosition: WatermarkPosition;
   respectSafeZone: boolean;
+  enable25D: boolean;
+  cleanBrollMode: boolean;
+  language?: string;
 }
 
 export function MainPreviewPanel({
@@ -43,11 +47,15 @@ export function MainPreviewPanel({
   captionStyle,
   captionColors,
   captionBottomOffset,
+  captionSize,
   captionsEnabled,
   watermarkEnabled,
   watermarkText,
   watermarkPosition,
   respectSafeZone,
+  enable25D,
+  cleanBrollMode,
+  language = 'ar',
 }: MainPreviewPanelProps) {
   const { t } = useI18n();
   const [activeTab, setActiveTab] = useState<PreviewTabId>('video');
@@ -114,11 +122,15 @@ export function MainPreviewPanel({
           captionStyle={captionStyle}
           captionColors={captionColors}
           captionBottomOffset={captionBottomOffset}
+          captionSize={captionSize}
           captionsEnabled={captionsEnabled}
           watermarkEnabled={watermarkEnabled}
           watermarkText={watermarkText}
           watermarkPosition={watermarkPosition}
           respectSafeZone={respectSafeZone}
+          enable25D={enable25D}
+          cleanBrollMode={cleanBrollMode}
+          language={language}
           fps={fps}
           embedded
         />

@@ -4,6 +4,7 @@ import {
   useState,
   type CSSProperties,
   type ReactNode,
+  type RefObject,
 } from 'react';
 
 export const PREVIEW_ASPECT_RESOLUTIONS: Record<string, { width: number; height: number }> = {
@@ -77,6 +78,7 @@ interface PreviewStageShellProps {
   aspectRatio: string;
   frameStyle?: CSSProperties;
   frameClassName?: string;
+  frameRef?: RefObject<HTMLDivElement | null>;
   embedded?: boolean;
 }
 
@@ -92,6 +94,7 @@ export function PreviewStageShell({
   aspectRatio,
   frameStyle,
   frameClassName = '',
+  frameRef,
   embedded = false,
 }: PreviewStageShellProps) {
   const { resolution, stageRef, frameSize } = useContainFrame(aspectRatio);
@@ -138,10 +141,11 @@ export function PreviewStageShell({
 
       <div
         ref={stageRef}
-        className="flex min-h-0 min-w-0 flex-1 items-center justify-center overflow-hidden p-2 sm:p-3"
+        className="flex min-h-0 min-w-0 flex-1 items-center justify-center overflow-hidden p-3 sm:p-5 lg:p-6"
       >
         <div
-          className={`relative shrink-0 overflow-hidden rounded-xl border border-white/10 bg-[#05070C] ${frameClassName}`}
+          ref={frameRef}
+          className={`zoe-preview-frame relative shrink-0 overflow-hidden rounded-xl border border-white/10 bg-[#05070C] ${frameClassName}`}
           style={{
             width: frameSize.width > 0 ? `${frameSize.width}px` : '100%',
             height: frameSize.height > 0 ? `${frameSize.height}px` : '100%',

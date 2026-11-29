@@ -1,5 +1,4 @@
-import { Fragment, type ReactNode } from 'react';
-import { Loader2, RotateCcw, Target, TriangleAlert, Wand2 } from 'lucide-react';
+import { Loader2, RotateCcw, Target, Wand2 } from 'lucide-react';
 import { useI18n } from '../i18n';
 
 interface QuickTweakTargetScene {
@@ -13,9 +12,7 @@ interface QuickTweakPanelProps {
   onChange: (value: string) => void;
   onSubmit: () => void;
   sceneCount: number;
-  fallbackScenes?: number[];
   targetScene?: QuickTweakTargetScene | null;
-  onSelectFallbackScene?: (sceneNumber: number) => void;
   onResetTarget?: () => void;
   disabled?: boolean;
   busy?: boolean;
@@ -31,9 +28,7 @@ export function QuickTweakPanel({
   onChange,
   onSubmit,
   sceneCount,
-  fallbackScenes = [],
   targetScene = null,
-  onSelectFallbackScene,
   onResetTarget,
   disabled = false,
   busy = false,
@@ -41,13 +36,6 @@ export function QuickTweakPanel({
 }: QuickTweakPanelProps) {
   const { t } = useI18n();
   const canSubmit = Boolean(value.trim()) && !disabled && !busy;
-  const sortedFallbacks = Array.from(
-    new Set(
-      fallbackScenes.filter(
-        (sceneNumber) => Number.isInteger(sceneNumber) && sceneNumber >= 1
-      )
-    )
-  ).sort((left, right) => left - right);
   const targetNumber = targetScene?.index ?? null;
   const targetLabel =
     targetNumber === null
@@ -66,46 +54,6 @@ export function QuickTweakPanel({
           `عدّل رؤية أو حركة المشهد ${formatSceneNumber(targetNumber)}...`,
           `Tweak Scene ${formatSceneNumber(targetNumber)} visuals or motion...`
         );
-
-  const renderFallbackMessage = (): ReactNode => {
-    if (sortedFallbacks.length === 0) return null;
-    const sceneWord =
-      sortedFallbacks.length === 1 ? t('المشهد', 'Scene') : t('المشاهد', 'Scenes');
-    const prefix = `${t('تم استخدام قالب احتياطي في ', 'Fallback template used in ')}${sceneWord} `;
-    return (
-      <>
-        {prefix}
-        {sortedFallbacks.map((sceneNumber, index) => {
-          const isLast = index === sortedFallbacks.length - 1;
-          const separator =
-            index === 0
-              ? null
-              : sortedFallbacks.length === 2
-                ? t(' و', ' and ')
-                : isLast
-                  ? t('، و', ', and ')
-                  : t('، ', ', ');
-          return (
-            <Fragment key={sceneNumber}>
-              {separator}
-              <button
-                type="button"
-                onClick={() => onSelectFallbackScene?.(sceneNumber)}
-                className="inline cursor-pointer rounded px-0.5 font-black text-amber-200 underline decoration-amber-300/70 decoration-2 underline-offset-2 transition-colors hover:text-amber-50 focus:outline-none focus-visible:ring-1 focus-visible:ring-amber-300"
-                title={t(
-                  `تحديد المشهد ${formatSceneNumber(sceneNumber)} على الخط الزمني`,
-                  `Select Scene ${formatSceneNumber(sceneNumber)} on the timeline`
-                )}
-              >
-                {sceneNumber}
-              </button>
-            </Fragment>
-          );
-        })}
-        {t('.', '.')}
-      </>
-    );
-  };
 
   return (
     <section className="min-w-0 w-full max-w-full rounded-2xl border border-sky-500/20 bg-[#0D1119] p-3 sm:p-4">
@@ -144,19 +92,6 @@ export function QuickTweakPanel({
           ) : null}
         </div>
       </div>
-
-      {sortedFallbacks.length > 0 ? (
-        <div
-          role="status"
-          aria-live="polite"
-          className="mt-3 flex min-w-0 items-start gap-2 rounded-lg border border-amber-400/35 bg-amber-500/12 px-2.5 py-2"
-        >
-          <TriangleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-300" />
-          <p className="min-w-0 text-[11px] leading-relaxed text-amber-100">
-            {renderFallbackMessage()}
-          </p>
-        </div>
-      ) : null}
 
       <form
         onSubmit={(event) => {

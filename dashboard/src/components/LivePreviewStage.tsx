@@ -1,5 +1,14 @@
-import { useEffect, useState } from 'react';
-import { Film, ExternalLink, Loader2, Maximize2, MonitorPlay, Radio, Square } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import {
+  Film,
+  ExternalLink,
+  Expand,
+  Loader2,
+  Maximize2,
+  MonitorPlay,
+  Radio,
+  Square,
+} from 'lucide-react';
 import { useI18n } from '../i18n';
 import {
   SafeZoneOverlay,
@@ -43,7 +52,42 @@ export function LivePreviewStage({
   const [studioBusy, setStudioBusy] = useState(false);
   const [studioNotice, setStudioNotice] = useState<string | null>(null);
   const [studioError, setStudioError] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const playerFrameRef = useRef<HTMLDivElement | null>(null);
   const studioLauncherUrl = `${apiBaseUrl.replace(/\/api\/?$/, '')}/studio`;
+
+  useEffect(() => {
+    const handleFullscreenChange = () => {
+      setIsFullscreen(
+        Boolean(
+          document.fullscreenElement &&
+            playerFrameRef.current &&
+            document.fullscreenElement === playerFrameRef.current,
+        ),
+      );
+    };
+    document.addEventListener('fullscreenchange', handleFullscreenChange);
+    return () =>
+      document.removeEventListener('fullscreenchange', handleFullscreenChange);
+  }, []);
+
+  useEffect(() => {
+    if (!isPortrait && frameMode !== 'none') setFrameMode('none');
+  }, [frameMode, isPortrait]);
+
+  const handleToggleFullscreen = async () => {
+    const frame = playerFrameRef.current;
+    if (!frame) return;
+    try {
+      if (document.fullscreenElement) {
+        await document.exitFullscreen();
+      } else {
+        await frame.requestFullscreen();
+      }
+    } catch {
+      // Fullscreen can be blocked by the browser; the preview still works inline.
+    }
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -221,6 +265,7 @@ export function LivePreviewStage({
       notice={studioNotice}
       noticeTone={studioError ? 'error' : 'info'}
       aspectRatio={aspectRatio}
+      frameRef={playerFrameRef}
       embedded={embedded}
       actions={
         <>
@@ -263,7 +308,23 @@ export function LivePreviewStage({
               <span>{t('إيقاف Studio', 'Stop Studio')}</span>
             </button>
           ) : null}
-          <SafeZoneSwitcher mode={frameMode} onChange={setFrameMode} />
+          <button
+            type="button"
+            onClick={() => void handleToggleFullscreen()}
+            aria-label={t('تكبير المعاينة لملء الشاشة', 'Expand preview to fullscreen')}
+            title={t('تكبير المعاينة لملء الشاشة', 'Expand preview to fullscreen')}
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-emerald-400/40 bg-emerald-500/15 px-2.5 py-1.5 text-[11px] font-bold text-emerald-100 transition-colors hover:bg-emerald-500/25"
+          >
+            <Expand className="h-3.5 w-3.5" />
+            <span>
+              {isFullscreen
+                ? t('خروج من ملء الشاشة', 'Exit fullscreen')
+                : t('ملء الشاشة', 'Fullscreen')}
+            </span>
+          </button>
+          {isPortrait ? (
+            <SafeZoneSwitcher mode={frameMode} onChange={setFrameMode} />
+          ) : null}
           <span className="inline-flex items-center gap-1 rounded-full border border-white/10 bg-[#0B0E14] px-2.5 py-1 text-[10px] font-semibold text-slate-300">
             <Maximize2 className="h-3 w-3 text-slate-400" />
             {resolution.width}×{resolution.height}

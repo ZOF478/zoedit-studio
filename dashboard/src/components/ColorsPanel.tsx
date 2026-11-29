@@ -28,14 +28,14 @@ export function ColorsPanel({
           </h2>
           <p className="mt-0.5 truncate text-[11px] leading-tight text-slate-500">
             {t(
-              'اختر ألوان العلامة، والمعاينة الحية في تبويب مساحة المعاينة.',
-              'Pick your brand colors; preview them in the Live Sandbox tab.'
+              'ثلاثة ألوان هوية: الخلفية والأساسي والتمييز — مع تباين WCAG ذكي وأسطح مشتقة تلقائياً.',
+              '3 brand anchors: background, primary, and accent — with smart WCAG contrast and auto-derived surfaces.'
             )}
           </p>
         </div>
       </div>
 
-      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
         <ColorFormatPicker
           label={t('الخلفية', 'Background')}
           value={brandKit.bgColor}
@@ -44,23 +44,16 @@ export function ColorsPanel({
           compact
         />
         <ColorFormatPicker
-          label={t('النص', 'Text')}
-          value={brandKit.textColor}
-          onChange={(textColor) => onChangeBrandKit({ ...brandKit, textColor })}
-          disabled={disabled}
-          compact
-        />
-        <ColorFormatPicker
           label={t('الأساسي', 'Primary')}
           value={brandKit.primaryColor}
-          onChange={(primaryColor) => onChangeBrandKit({ ...brandKit, primaryColor })}
-          disabled={disabled}
-          compact
-        />
-        <ColorFormatPicker
-          label={t('الثانوي', 'Secondary')}
-          value={brandKit.secondaryColor}
-          onChange={(secondaryColor) => onChangeBrandKit({ ...brandKit, secondaryColor })}
+          onChange={(primaryColor) =>
+            onChangeBrandKit({
+              ...brandKit,
+              primaryColor,
+              textColor: primaryColor,
+              secondaryColor: primaryColor,
+            })
+          }
           disabled={disabled}
           compact
         />
@@ -72,6 +65,12 @@ export function ColorsPanel({
           compact
         />
       </div>
+      <p className="mt-2 text-[10px] leading-relaxed text-slate-500">
+        {t(
+          'ألوانك هي هوية العلامة: نشتق منها درجات أفتح وأغمق وأسطحاً هادئة، ونطبّق فحص WCAG ذكي يختار لوناً أمامياً عالي التباين لكل سطح (٤.٥:١ للنص و٣:١ للأيقونات والحدود).',
+          'Your colors are the brand identity: we derive lighter/darker tones and calm surfaces, then apply smart WCAG pairing that picks a high-contrast foreground for every surface (4.5:1 for text, 3:1 for icons and borders).'
+        )}
+      </p>
     </section>
   );
 }

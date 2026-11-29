@@ -227,6 +227,7 @@ export interface ProjectState {
   captionAnimationStyle?: CaptionAnimationStyle;
   captionColors?: CaptionColors;
   captionBottomOffset?: number;
+  captionSize?: number;
   wordsPerScreen?: WordsPerScreen;
   captionsEnabled: boolean;
   respectSafeZone: boolean;
@@ -305,6 +306,7 @@ export interface BrandKit {
   watermark: string;
   watermarkEnabled: boolean;
   watermarkPosition?: WatermarkPosition;
+  watermarkSize?: number;
 }
 
 export type StudioTabId = 'script' | 'identity' | 'captions' | 'usage';
@@ -404,17 +406,7 @@ export interface VoiceoverConfig {
   filters: VoiceFilterPreferences;
 }
 
-export type ExportTargetDuration =
-  | '3'
-  | '5'
-  | '8'
-  | '12'
-  | '15'
-  | '30'
-  | '45'
-  | '60'
-  | '90'
-  | 'auto';
+export type ExportTargetDuration = `${number}` | 'auto';
 
 export type RenderStepId = 'audio' | 'code' | 'render';
 
@@ -476,6 +468,7 @@ export interface ApiSettingsStatus {
     captionAnimationStyle?: CaptionAnimationStyle;
     captionColors?: CaptionColors;
     captionBottomOffset?: number;
+    captionSize?: number;
     wordsPerScreen?: WordsPerScreen;
     captionsEnabled?: boolean;
     respectSafeZone?: boolean;
@@ -528,6 +521,7 @@ export interface SettingsSavePayload {
   captionAnimationStyle?: CaptionAnimationStyle;
   captionColors?: CaptionColors;
   captionBottomOffset?: number;
+  captionSize?: number;
   wordsPerScreen?: WordsPerScreen;
   captionsEnabled?: boolean;
   respectSafeZone?: boolean;

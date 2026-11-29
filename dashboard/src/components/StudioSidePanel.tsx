@@ -55,6 +55,8 @@ interface StudioSidePanelProps {
   onChangeCaptionColors: (next: CaptionColors) => void;
   captionBottomOffset: number;
   onChangeCaptionBottomOffset: (value: number) => void;
+  captionSize: number;
+  onChangeCaptionSize: (value: number) => void;
   voiceoverScript: string;
   onChangeVoiceoverScript: (value: string) => void;
   onGenerateVoiceoverScript: (options?: { rephrase?: boolean }) => void;
@@ -107,6 +109,8 @@ export function StudioSidePanel({
   onChangeCaptionColors,
   captionBottomOffset,
   onChangeCaptionBottomOffset,
+  captionSize,
+  onChangeCaptionSize,
   voiceoverScript,
   onChangeVoiceoverScript,
   onGenerateVoiceoverScript,
@@ -230,6 +234,8 @@ export function StudioSidePanel({
           onChangeCaptionColors={onChangeCaptionColors}
           captionBottomOffset={captionBottomOffset}
           onChangeCaptionBottomOffset={onChangeCaptionBottomOffset}
+          captionSize={captionSize}
+          onChangeCaptionSize={onChangeCaptionSize}
           emptyScriptPreference={emptyScriptPreference}
           onChangeEmptyScriptPreference={onChangeEmptyScriptPreference}
           videoLanguage={videoLanguage}

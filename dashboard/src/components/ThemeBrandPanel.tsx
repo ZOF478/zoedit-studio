@@ -1,6 +1,11 @@
-import { Droplet, Fingerprint } from 'lucide-react';
+import { Droplet, Fingerprint, Scaling } from 'lucide-react';
 import { useI18n } from '../i18n';
 import type { BrandKit } from '../types/studio';
+import {
+  DEFAULT_WATERMARK_SIZE,
+  WATERMARK_SIZE_MAX,
+  WATERMARK_SIZE_MIN,
+} from '../utils/watermark';
 import { ColorsPanel } from './ColorsPanel';
 import { WatermarkPositionPicker } from './WatermarkPositionPicker';
 
@@ -94,6 +99,40 @@ export function ThemeBrandPanel({ brandKit, onChangeBrandKit, disabled = false }
           onChange={(watermarkPosition) => onChangeBrandKit({ ...brandKit, watermarkPosition })}
           className="w-full justify-between"
         />
+
+        <label className="mt-3 block space-y-1">
+          <span className="flex items-center justify-between gap-2 text-[10px] font-semibold text-slate-400">
+            <span className="inline-flex items-center gap-1.5">
+              <Scaling className="h-3.5 w-3.5 text-violet-300" />
+              {t('حجم العلامة المائية', 'Watermark size')}
+            </span>
+            <span className="font-mono text-violet-200 tabular-nums" dir="ltr">
+              {brandKit.watermarkSize ?? DEFAULT_WATERMARK_SIZE}%
+            </span>
+          </span>
+          <input
+            type="range"
+            min={WATERMARK_SIZE_MIN}
+            max={WATERMARK_SIZE_MAX}
+            step={5}
+            value={brandKit.watermarkSize ?? DEFAULT_WATERMARK_SIZE}
+            disabled={!brandKit.watermarkEnabled || disabled}
+            onChange={(event) =>
+              onChangeBrandKit({
+                ...brandKit,
+                watermarkSize: Number(event.target.value),
+              })
+            }
+            className="w-full accent-violet-400 disabled:cursor-not-allowed disabled:opacity-40"
+            aria-label={t('حجم العلامة المائية', 'Watermark size')}
+          />
+        </label>
+        <p className="mt-1 text-[9px] leading-relaxed text-slate-500">
+          {t(
+            'يُطبَّق الحجم نفسه على المعاينة الحية والفيديو النهائي.',
+            'The same size is applied to the live sandbox and the exported video.'
+          )}
+        </p>
       </section>
     </div>
   );

@@ -621,6 +621,41 @@ function AboutContent() {
 
       <InfoCard
         icon={<Sparkles className="h-3.5 w-3.5" />}
+        title={t('ما الجديد في v1.3.3؟', 'What is new in v1.3.3?')}
+        tone="amber"
+      >
+        <BulletList
+          items={[
+            t(
+              'بنية توليد مشاهد معيارية — فصل التخطيط وتباين الألوان والمؤثرات الصوتية واتجاه الحركة واكتشاف المكتبات إلى وحدات مستقلة، بحيث لا تؤدي تحديثات مجال واحد إلى إرباك المجالات الأخرى.',
+              'Modular scene-generation architecture — separated layout, color contrast, sound effects, motion direction, and library discovery into isolated modules so updates to one area never cause regressions in another.'
+            ),
+            t(
+              'مُطهّر Clamp عبر شجرة TypeScript النحوية — استبدال فحوصات regex بمُحلّل AST حقيقي من TypeScript Compiler يحقن ويتحقق بدقة من extrapolateLeft/Right: "clamp" في استدعاءات interpolate() المتداخلة ومتعددة الأسطر.',
+              'TypeScript AST clamp sanitizer — replaced regex checks with a real TypeScript Compiler AST parser that accurately injects and validates extrapolateLeft/Right: "clamp" across nested and multi-line interpolate() calls.'
+            ),
+            t(
+              'تباين WCAG ذكي ولوحة علامة تجارية متكيفة — يشتق أسطحاً وتناسقات نصية متناسقة وعالية التباين من ألوان الخلفية والأساسي والتمييز في علامتك التجارية، فلا تبدو العناصر باهتة أبداً.',
+              'Smart WCAG contrast and adaptive brand palette — derives harmonious, high-contrast surfaces and text pairings from your Background, Primary, and Accent brand anchors so elements never look washed out.'
+            ),
+            t(
+              'توسيط حقيقي وتخطيطات مقسّمة حسب نسبة الأبعاد — يفرض توسيطاً دقيقاً أفقياً وعمودياً في الإطارات الجذرية والألواح المقسّمة، ويحوّل مشاهد الشاشة المقسّمة تلقائياً إلى ترتيب علوي-سفلي في فيديوهات 9:16 العمودية مع إبقاء الأعمدة جنباً إلى جنب في 16:9.',
+              'True centering and aspect-ratio split layouts — enforces exact vertical and horizontal centering across root frames and split panels, automatically stacking split-screen scenes top-and-bottom in 9:16 vertical videos while keeping side-by-side columns in 16:9.'
+            ),
+            t(
+              'خرائط متجهية متعددة الطبقات دون اتصال واكتشاف مكتبات ديناميكي — يكتشف تلقائياً جميع مكتبات التصور والأيقونات المثبتة وبيانات الخرائط المحلية GeoJSON/TopoJSON في (public/map-datasets/) لرسم حدود حقيقية وشبكات طرق ومسارات مدن دون اتصال.',
+              'Offline multi-layer vector maps and dynamic library discovery — automatically detects all installed visualization/icon libraries and local GeoJSON/TopoJSON map datasets (public/map-datasets/) to render real borders, road networks, and city routes offline.'
+            ),
+            t(
+              'مؤثرات صوتية متزامنة مع الإطارات — يفحص مدد ملفات SFX المحلية ديناميكياً ويزامن Whooshes وPops وRisers مع حركات الكاميرا والعناصر البصرية الظاهرة.',
+              'Frame-synced sound effects — dynamically scans local SFX durations and syncs whooshes, pops, and risers to camera movements and visual reveals.'
+            ),
+          ]}
+        />
+      </InfoCard>
+
+      <InfoCard
+        icon={<Sparkles className="h-3.5 w-3.5" />}
         title={t('ما الجديد في v1.3.2؟', 'What is new in v1.3.2?')}
         tone="amber"
       >

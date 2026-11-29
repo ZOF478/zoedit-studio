@@ -8,6 +8,8 @@ import type {
 } from '../types/studio';
 import { ColorFormatPicker } from './ColorFormatPicker';
 import {
+  CAPTION_SIZE_MAX,
+  CAPTION_SIZE_MIN,
   CAPTION_STYLE_OPTIONS,
   brandColorForSource,
   normalizeCaptionColorSource,
@@ -22,6 +24,8 @@ interface CaptionControlsProps {
   onChangeCaptionColors: (next: CaptionColors) => void;
   captionBottomOffset: number;
   onChangeCaptionBottomOffset: (value: number) => void;
+  captionSize: number;
+  onChangeCaptionSize: (value: number) => void;
   disabled?: boolean;
 }
 
@@ -47,6 +51,8 @@ export function CaptionControls({
   onChangeCaptionColors,
   captionBottomOffset,
   onChangeCaptionBottomOffset,
+  captionSize,
+  onChangeCaptionSize,
   disabled = false,
 }: CaptionControlsProps) {
   const { t } = useI18n();
@@ -232,6 +238,32 @@ export function CaptionControls({
           {t(
             'الافتراضي 20% يحمي الكابشن من أزرار TikTok وReels وShorts في الأسفل.',
             'The 20% default keeps captions above the TikTok, Reels and Shorts bottom UI.'
+          )}
+        </p>
+
+        <label className="mt-2 block space-y-1">
+          <span className="flex items-center justify-between text-[10px] font-semibold text-slate-400">
+            <span>{t('حجم الكابشن', 'Caption size')}</span>
+            <span className="font-mono text-emerald-300 tabular-nums" dir="ltr">
+              {captionSize}%
+            </span>
+          </span>
+          <input
+            type="range"
+            min={CAPTION_SIZE_MIN}
+            max={CAPTION_SIZE_MAX}
+            step={5}
+            value={captionSize}
+            disabled={disabled}
+            onChange={(event) => onChangeCaptionSize(Number(event.target.value))}
+            className="w-full accent-emerald-400 disabled:cursor-not-allowed disabled:opacity-40"
+            aria-label={t('حجم نص الكابشن', 'Caption text size')}
+          />
+        </label>
+        <p className="text-[9px] leading-relaxed text-slate-500">
+          {t(
+            'يتم تطبيق الحجم نفسه على المعاينة الحية والفيديو النهائي.',
+            'The same size is applied to the live sandbox and the exported video.'
           )}
         </p>
       </div>
