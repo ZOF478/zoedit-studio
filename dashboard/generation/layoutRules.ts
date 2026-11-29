@@ -44,11 +44,48 @@ export const MULTILINGUAL_TYPOGRAPHY_RULE = [
   '- Never add Latin letter-spacing or word-spacing hacks inside Arabic, Indic, or CJK strings; keep `letterSpacing` at 0 for non-Latin body text.',
 ].join('\n');
 
+export const HORIZONTAL_ROW_SAFE_MARGIN_RULE = [
+  '## HORIZONTAL CARD ROW SAFE MARGINS (mandatory — never clip cards horizontally)',
+  '- Every multi-card horizontal row MUST fit completely inside the horizontal safe margins of the frame: wrap it in a full-width container with at least 6% (or 48px) symmetric horizontal padding, width: "100%", maxWidth: "100%", boxSizing: "border-box".',
+  '- Size cards from the available width with flex: "1 1 0", minWidth: 0, or a CSS grid such as repeat(n, minmax(0, 1fr)); never use fixed pixel widths or gaps that overflow the safe margins.',
+  '- Entry animations MUST start and end fully inside the frame: never translate the first or last card in from outside the left/right edge, and never scale the row beyond 100% width. The first and last cards must never be partially cut off during entrance or full display.',
+  '- If the cards cannot fit at a readable size, reduce the gap, shrink the card count, or wrap the row; never allow the row to exceed the safe horizontal margins or rely on overflow clipping.',
+].join('\n');
+
+export const NO_FLOATING_CAPTION_OVERLAY_RULE = [
+  '## NO FLOATING BOTTOM-CENTER TEXT OVERLAYS (mandatory)',
+  '- NEVER create floating pill badges, narrator strips, subtitle-style text boxes, caption-like ribbons, or standalone text-only overlays in the lower-center area of the frame.',
+  '- Every on-screen text must be structurally attached to a visual diagram, title block, card, chart label, node, panel, or callout grid inside the main composition.',
+  '- When captions are disabled or absent, do NOT fake a caption bar with a bottom-center text strip; integrate the message into the scene layout itself.',
+  '- The composition owns captions and subtitles; scenes must never draw caption-like overlays, and must never place any text pill or strip near the bottom center.',
+].join('\n');
+
+export const VERTICAL_SAFE_MARGIN_RULE = [
+  '## TOP/BOTTOM SAFE MARGINS (mandatory — no edge clipping)',
+  '- Keep every vertical stack, header/title block, card row, and container strictly inside the top and bottom safe margins: at least 6% height padding top and bottom (48px at 1080p; 80px top and 112px bottom for 9:16).',
+  '- Cap the content height (maxHeight about 72% in 16:9 and 76% in 1:1) and center it vertically; never pin a header or card row to raw top: 0 or bottom: 0 where it can clip.',
+  '- In 16:9 widescreen, split comparisons must always be arranged side-by-side and centered vertically — never stacked against the top and bottom edges of the screen.',
+  '- Use symmetric vertical padding plus justifyContent: "center" so headers and cards never clip outside the frame at any aspect ratio.',
+].join('\n');
+
+export const CAMERA_MOTION_RULE = [
+  '## CENTERED, BOUNDED CAMERA MOTION (mandatory)',
+  '- Any zoom-in or zoom-out MUST remain strictly centered: set transformOrigin: "50% 50%" (or the exact focal subject center) and scale symmetrically; never drift sideways with translateX or any lateral camera offset while zooming.',
+  '- Never combine a zoom/scale animation with a horizontal camera shift that pushes outer elements out of frame. Use either a centered push-in/zoom OR a gentle lateral pan, never both in the same scene.',
+  '- Keep camera scale bounded (recommended 1.0 to 1.15) so cards, headers, and safe margins stay inside the frame; do not animate from tiny to huge or overshoot.',
+  '- Avoid unnecessary camera zoom on full-screen or full-bleed layouts where subtle element motion, parallax, and opacity changes are sufficient; only zoom when it clearly serves the focal subject.',
+  '- Content and focal groups must remain inside the top/bottom/left/right safe margins throughout the entire camera move. No camera move may push outer elements off-screen.',
+].join('\n');
+
 export const LAYOUT_VISUAL_QUALITY_CONTRACT = [
   LANGUAGE_NEUTRAL_VISUAL_RULE,
   CONTINUOUS_VECTOR_RULE,
   RTL_CHART_PROTECTION_RULE,
   MULTILINGUAL_TYPOGRAPHY_RULE,
+  HORIZONTAL_ROW_SAFE_MARGIN_RULE,
+  NO_FLOATING_CAPTION_OVERLAY_RULE,
+  VERTICAL_SAFE_MARGIN_RULE,
+  CAMERA_MOTION_RULE,
 ].join('\n\n');
 
 export const ABSOLUTEFILL_LAYOUT_RULES = [
@@ -77,7 +114,7 @@ export function cleanBrollPromptSection(enabled: boolean): string[] {
   if (enabled) {
     return [
       '## CLEAN B-ROLL MODE (ENABLED by the user)',
-      '- Fill the frame with the primary visual at 100% width and 100% height (full-bleed) and drive it with a smooth continuous camera pan/zoom. Never box the main visual inside a small card.',
+      '- Fill the frame with the primary visual at 100% width and 100% height (full-bleed) and drive it with smooth continuous element motion or a gentle centered depth move. Prefer subtle motion over large camera zoom, and never combine zoom with a sideways pan. Never box the main visual inside a small card.',
       '- TEXT MINIMIZATION RULE: remove main headlines, titles, kickers, title badges, text-only slides, prompt-echo copy, and decorative/UI-mockup text.',
       '- PRESERVE only brief essential in-scene information needed to understand the visual: short data labels, chart numbers, axis/ticks, map or route names, legend keys, and diagram annotations. Keep them small, concise, and secondary.',
       '- Do NOT reserve a top 22% headline band in this mode. The visual owns the full canvas edge-to-edge.',
@@ -116,7 +153,7 @@ export function buildSafeLayoutSection(options: {
       '- There is NO top headline/subtitle band. Do NOT reserve or render a top 22% header, kicker, title badge, or banner.',
       '- TRUE CENTER: with no bottom caption/subtitle bar, the primary visual focal point MUST sit at the true canvas midpoint (50%, 50%), horizontally and vertically. Never shift it upward to reserve empty bottom space.',
       '- Fill the frame symmetrically: use flex/grid centering or equal vertical padding so the artwork is balanced above and below. A top-heavy hero is a failure.',
-      '- Fill the frame with the primary visual at 100% width and height and let a smooth camera pan/zoom carry the composition.',
+      '- Fill the frame with the primary visual at 100% width and height and let smooth centered motion (or a subtle centered depth move) carry the composition. Avoid unnecessary camera zoom on this full-screen layout and never combine zoom with a sideways pan.',
       '- TEXT MINIMIZATION: no main title, kicker, headline, badge, text-only slide, or decorative copy. Preserve only brief in-scene data labels, chart numbers, axis values, map names, and diagram annotations required to understand the visual.',
       `- If captions are actually enabled, center within the remaining usable area above the bottom ${captionSafeBottom}% caption strip; otherwise ignore caption space entirely and use the true center.`,
       '- Never clip or collide: all visual elements and preserved labels must stay inside the full-bleed composition with generous symmetric padding.',
@@ -160,7 +197,7 @@ export function buildAspectRatioRuntimeRules(aspectRatio: string): string[] {
   return [
     `Prioritize the requested aspect ratio (${aspectRatio}) while keeping the TSX responsive: read width/height from useVideoConfig(), derive isLandscape = width > height and isSquare = width === height, and use percentage/flex containers with minHeight 0 so switching to 9:16, 16:9, or 1:1 never clips or overflows.`,
     'For 16:9 use a two-column split with maxHeight 72% and at least 64px/48px safe padding; for 1:1 use compact centered/split spacing; for 9:16 use vertical stacking with at least 80px top and 112px bottom safe zones.',
-    'For any 2-way split-screen/comparison/before-after/dual-panel scene: 9:16 defaults to top-and-bottom stacked halves, 16:9 defaults to left-and-right side-by-side halves, and 1:1 chooses the more balanced direction. Honor an explicit user-requested split direction when present.',
+    'For any 2-way split-screen/comparison/before-after/dual-panel scene: 9:16 uses top-and-bottom stacked halves inside the safe margins, 16:9 ALWAYS uses left-and-right side-by-side halves centered vertically (never stacked against the top/bottom edges), and 1:1 chooses the more balanced direction. Honor an explicit user-requested split direction only when it does not conflict with the 16:9 side-by-side requirement.',
   ];
 }
 
@@ -190,11 +227,19 @@ export function defaultSplitDirection(
   return 'adaptive';
 }
 
+function effectiveSplitDirection(
+  aspectRatio: string,
+  userPrompt?: string,
+): SplitScreenDirection {
+  if (aspectRatio === '16:9') return 'left-right';
+  return detectExplicitSplitDirection(userPrompt) ?? defaultSplitDirection(aspectRatio);
+}
+
 export function resolveSplitDirection(
   aspectRatio: string,
   userPrompt?: string,
 ): SplitScreenDirection {
-  return detectExplicitSplitDirection(userPrompt) ?? defaultSplitDirection(aspectRatio);
+  return effectiveSplitDirection(aspectRatio, userPrompt);
 }
 
 function splitDirectionLabel(direction: SplitScreenDirection): string {
@@ -214,8 +259,9 @@ function splitDirectionConstruction(direction: SplitScreenDirection): string[] {
   if (direction === 'left-right') {
     return [
       '- Build the split as two equal vertical halves: root flexDirection: "row"; every half uses flex: 1, height: "100%", minWidth: 0, display: "flex", alignItems: "center", justifyContent: "center".',
-      '- Use a clean vertical divider (1-2px, height: "100%") between the halves. Never stack the panels top/bottom for a 16:9 dual-panel scene unless the user explicitly overrides the direction.',
-      '- Each half must be a full-size centered container: the focal group sits dead-center at that half\'s midpoint (50% of the half width and 50% of the half height), not at the top of the half.',
+      '- In 16:9 widescreen the split is ALWAYS side-by-side and centered vertically. Never stack the panels top/bottom and never pin them against the top or bottom edges of the screen.',
+      '- Use a clean vertical divider (1-2px, height: "100%") between the halves. Keep the whole split inside the top/bottom safe margins with symmetric vertical padding.',
+      '- Each half must be a full-size centered container: the focal group sits dead-center at that half\'s midpoint (50% of the half width and 50% of the half height), not at the top or bottom of the half.',
     ];
   }
   return [
@@ -230,12 +276,15 @@ export function buildSplitScreenRules(options: {
 }): string {
   const { aspectRatio, userPrompt } = options;
   const explicit = detectExplicitSplitDirection(userPrompt);
-  const direction = explicit ?? defaultSplitDirection(aspectRatio);
-  const overrideLine = explicit
-    ? `- The user explicitly requested a ${splitDirectionLabel(explicit)} direction. Honor it even when it differs from the aspect-ratio default.`
-    : aspectRatio === '1:1'
-      ? '- The user did not request a split direction. Choose top/bottom or left/right based on the visual content while keeping both halves balanced.'
-      : `- The user did not request a split direction. Use the mandatory ${splitDirectionLabel(direction)} default for ${aspectRatio}.`;
+  const direction = effectiveSplitDirection(aspectRatio, userPrompt);
+  const overrideLine =
+    aspectRatio === '16:9'
+      ? '- 16:9 widescreen is a hard constraint: always use the mandatory left-and-right side-by-side split, centered vertically. Ignore any conflicting top/bottom request because stacked panels would clip against the top and bottom edges.'
+      : explicit
+        ? `- The user explicitly requested a ${splitDirectionLabel(explicit)} direction. Honor it even when it differs from the aspect-ratio default.`
+        : aspectRatio === '1:1'
+          ? '- The user did not request a split direction. Choose top/bottom or left/right based on the visual content while keeping both halves balanced.'
+          : `- The user did not request a split direction. Use the mandatory ${splitDirectionLabel(direction)} default for ${aspectRatio}.`;
   return [
     '## ASPECT-RATIO-AWARE SPLIT-SCREEN LAYOUT (mandatory)',
     '- This rule applies whenever a scene uses a 2-way split-screen, comparison, before/after, dual-panel, or two-equal-halves composition.',
@@ -253,7 +302,10 @@ export function buildSplitScreenPlanRule(options: {
 }): string {
   const { aspectRatio, userPrompt } = options;
   const explicit = detectExplicitSplitDirection(userPrompt);
-  const direction = explicit ?? defaultSplitDirection(aspectRatio);
+  const direction = effectiveSplitDirection(aspectRatio, userPrompt);
+  if (aspectRatio === '16:9') {
+    return '- For every 2-way split-screen, comparison, before/after, or dual-panel scene, plan a LEFT-AND-RIGHT side-by-side layout (two equal vertical halves, vertical divider) centered vertically because 16:9 widescreen hard-requires it. Use "layout": "split" for those scenes. Never plan top/bottom stacked halves, even if the user asked for a top/bottom split — stacked panels would clip against the top and bottom edges.';
+  }
   if (direction === 'top-bottom') {
     return `- For every 2-way split-screen, comparison, before/after, or dual-panel scene, plan a TOP-AND-BOTTOM stacked layout (two equal horizontal halves, horizontal divider) because the project aspect ratio is ${aspectRatio}. Use "layout": "stacked" for those scenes. Never plan narrow left/right columns${explicit ? ' — this honors the user\'s explicit top/bottom request' : ''}.`;
   }

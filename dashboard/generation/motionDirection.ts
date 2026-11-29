@@ -1,7 +1,7 @@
 export const VISUAL_ARCHETYPES = [
   'full-bleed kinetic typography',
   'split-screen comparison',
-  'dynamic camera pan across a large canvas',
+  'centered reveal across a large canvas',
   'minimal icon-driven beat',
   'data-first chart or diagram',
   'clean B-Roll visual',
@@ -11,7 +11,7 @@ export const VISUAL_ARCHETYPES = [
 
 export const SCENE_ART_DIRECTIONS = [
   'editorial kinetic type: oversized masked headlines, clipped paper layers, bold asymmetric composition, restrained grain and light leaks',
-  'spatial product stage: floating glass panels on a deep gradient, 2.5D perspective, precise rim light, slow orbital camera drift',
+  'spatial product stage: floating glass panels on a deep gradient, 2.5D perspective, precise rim light, slow centered depth drift',
   'data-as-object: charts and metrics built as physical glowing sculptures, continuous vector strokes, measured tick labels, no flat dashboard filler',
   'cinematic collage: layered cut-out shapes, duotone imagery blocks, kinetic ribbon transitions, confident negative space',
   'neo-brutalist motion: heavy type, hard shadows, high-contrast blocks, snappy spring choreography, deliberate grid breaks',
@@ -23,7 +23,7 @@ export const SCENE_ART_DIRECTIONS = [
 export const CLEAN_BROLL_VISUAL_ARCHETYPES = [
   'full-bleed abstract motion field',
   'split-screen visual comparison (no captions)',
-  'continuous camera pan across an unlabeled diagram',
+  'continuous centered motion across an unlabeled diagram',
   'icon-only kinetic beat',
   'data-shape or chart motion with only essential labels',
   'cinematic clean B-Roll visual',
@@ -63,7 +63,7 @@ export function buildCreativeDirectionPrompt(options: {
     '## ANTI-BOILERPLATE VISUAL VARIETY (mandatory)',
     '- NEVER default every scene to the same rigid skeleton (small kicker + top-left title + subtitle + centered card). That is a failure.',
     "- Adapt the composition architecture to each scene's narrative and pacing. Use the per-scene compositionArchetype as a starting point, then customize it so every scene feels custom-directed.",
-    '- Vary focal placement deliberately: full-bleed kinetic typography, split-screen comparisons, large-canvas camera pans, minimal icon-driven beats, data-first charts, or clean B-Roll scenes with no header block.',
+    '- Vary focal placement deliberately: full-bleed kinetic typography, split-screen comparisons, centered large-canvas reveals, minimal icon-driven beats, data-first charts, or clean B-Roll scenes with no header block.',
     '- Omit the header/kicker/title block whenever it adds no meaning. Never stamp a repeated top text band from habit.',
     '- Two consecutive scenes must not share the same layout skeleton, focal point, or card grid.',
     '',

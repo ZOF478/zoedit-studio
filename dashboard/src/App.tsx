@@ -645,6 +645,7 @@ type ParsedPromptSettings = {
   aspectRatio?: AspectRatio;
   fps?: FpsOption;
   language?: ScriptLanguage;
+  enable25D?: boolean;
 };
 
 function parseExplicitPromptSettings(
@@ -712,6 +713,22 @@ function parseExplicitPromptSettings(
     result.language = 'en';
   } else if (rtlDirection) {
     result.language = 'ar';
+  }
+
+  const depthDisabled =
+    /\b(?:no|without|disable(?:d)?|turn\s+off|remove)\s+(?:the\s+)?(?:2\.5\s*D|25D|depth(?:\s+mode)?)\b/iu.test(
+      text,
+    ) || /\b(?:flat|pure)\s+2D\b/iu.test(text);
+  const depthEnabled =
+    /\b(?:2\.5\s*D|25D)\b/iu.test(text) ||
+    /\bdepth(?:\s+mode)?\s*(?:[:=]|on\b|enabled\b|true\b)/iu.test(text) ||
+    /\b(?:enable|use|with|add|apply)\s+(?:the\s+)?(?:2\.5\s*D|25D|depth(?:\s+mode)?)\b/iu.test(
+      text,
+    );
+  if (depthDisabled) {
+    result.enable25D = false;
+  } else if (depthEnabled) {
+    result.enable25D = true;
   }
 
   return result;
@@ -1321,7 +1338,7 @@ export default function App() {
     const ideaChanged = videoIdea !== initialIdeaRef.current;
     if (!promptChanged && !ideaChanged) return;
     const fromIdea = parseExplicitPromptSettings(videoIdea, true);
-    const fromPrompt = parseExplicitPromptSettings(masterPrompt, false);
+    const fromPrompt = parseExplicitPromptSettings(masterPrompt, true);
     const parsed = { ...fromIdea, ...fromPrompt };
     if (parsed.duration) {
       setTargetDuration((previous) =>
@@ -1340,6 +1357,11 @@ export default function App() {
       const nextLanguage = normalizeVideoLanguage(parsed.language, 'ar');
       setScriptLanguage((previous) =>
         previous === nextLanguage ? previous : nextLanguage,
+      );
+    }
+    if (typeof parsed.enable25D === 'boolean') {
+      setEnable25D((previous) =>
+        previous === parsed.enable25D ? previous : parsed.enable25D!,
       );
     }
   }, [videoIdea, masterPrompt]);

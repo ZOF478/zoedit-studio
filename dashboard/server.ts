@@ -7776,7 +7776,7 @@ export const ${componentName} = (props: Props) => {
       <div style={{ position: "absolute", inset: 0, opacity: exit, transform: "translateY(" + (1 - exit) * -10 + "px)" }}>
         <AbsoluteFill style={{ background: "radial-gradient(circle at 50% 18%, " + props.accentColor + "33 0%, transparent 62%)" }} />
         <div style={{ position: "absolute", top: "14%", left: "50%", width: 580 + beat * 26, height: 580 + beat * 26, marginLeft: -(580 + beat * 26) / 2, borderRadius: "50%", border: "2px solid " + props.accentColor + "22" }} />
-        <div style={{ position: "absolute", inset: 0, display: "flex", alignItems: "center", justifyContent: "center", padding: "0 8%" }}>
+        <div style={{ position: "absolute", inset: 0, display: "flex", alignItems: "center", justifyContent: "center", padding: "6% 8%" }}>
 ${layout}
         </div>
         {props.showCharacter ? (
@@ -7798,7 +7798,7 @@ function buildAssetShowcaseSceneSource(
   options: { cleanBrollMode?: boolean } = {},
 ): string {
   const cleanBroll = options.cleanBrollMode === true;
-  const contentPadding = cleanBroll ? "10% 8%" : "7% 8% 12%";
+  const contentPadding = cleanBroll ? "10% 8%" : "7% 8%";
   const headingState = cleanBroll
     ? ''
     : `  const title = props.title?.trim() || "Zoedit Studio";
@@ -8899,7 +8899,7 @@ function buildOpenCodeTweakPrompt(job: RenderJob, instruction: string): string {
           '- Respect Safe Zone is ON: keep ALL typography, cards, charts, and captions inside top >= 12%, bottom <= 78%, right <= 84%, left >= 6%. Never place content under the right-hand TikTok / Reels / Shorts action icons or the bottom description bar; backgrounds may stay full-bleed.',
         ]
       : []),
-    '- Never stamp one boilerplate skeleton across scenes: keep each scene\'s focal placement and composition architecture distinct and custom-directed (full-bleed type, split-screen, camera pan, icon beat, data-first chart, or clean B-Roll).',
+    '- Never stamp one boilerplate skeleton across scenes: keep each scene\'s focal placement and composition architecture distinct and custom-directed (full-bleed type, split-screen, centered camera motion, icon beat, data-first chart, or clean B-Roll).',
     `- Preserve the caption direction exactly: style ${captionStyleDisplayName(job.captionAnimationStyle)}; pill ${job.captionColors.background}; base text ${job.captionColors.text}; active highlight ${job.captionColors.highlight}. Never hardcode different caption colors.`,
     '- Keep the multi-beat choreography: staggered spring entrances delayed by `index * 12` frames and continuous idle motion. The composition owns all SFX; never import or render an SFX component.',
     '- If a character is present, keep the StickmanRig wrapper inside a dedicated column/corner pinned with `left: 60` or `right: 60`; never let it overlap a text pill, badge, card, or caption.',
@@ -11209,7 +11209,7 @@ async function startServer() {
       '- "characterLayout": optional "side-by-side" or "top-bottom" for multi-character staging',
       '- "visualPrompt": optional custom visual prompt when visualType is "custom"',
       '- "layout": one of "split", "stacked", "overlay", "centered" — never repeat the same layout in two consecutive scenes',
-      '- "camera": one of "slow-zoom-in", "slow-zoom-out", "pan-left", "pan-right", "push-in", "static" — vary the camera motion',
+      '- "camera": one of "slow-zoom-in", "slow-zoom-out", "pan-left", "pan-right", "push-in", "static" — vary the camera motion. Zoom moves must stay centered on the frame or focal subject and must never be combined with a sideways pan; use "static" or subtle element motion for full-screen layouts instead of unnecessary zoom.',
       '- "backgroundPreset": optionally one of "animated-mesh", "kinetic-grid", "floating-orbs", "deep-wave", "particle-field", "editorial-paper", "neon-cyber" — never repeat the same background in consecutive scenes',
       `- "sfxId": default to "none". Attach any fitting primary SFX from the full installed library when it matches a real visual action: ${SFX_LIBRARY_LIST}. Never use an unsolicited victory chime or fanfare at the very end unless the user prompt explicitly asks for one.`,
       '- "sfxCues": optional array of as many frame-synced cues as the scene needs (no fixed cap), using frameOffset = Math.round(seconds * fps) relative to the scene start, e.g. [{"frameOffset": 12, "sound": "type-tick"}, {"frameOffset": 34, "sound": "pop-soft"}]. Pair cues with concrete beats: text/typing, UI clicks/toggles, chart/data reveals, card/object entrances, camera push/pan peaks, marker/step reveals, impacts, risers, whooshes, and mid-scene transitions. Keep the mix subtle and avoid an unsolicited fanfare at the ending.',
@@ -11441,34 +11441,71 @@ async function startServer() {
     });
   };
 
-  const normalizeMasterPromptText = (raw: string): string =>
-    raw
-      .replace(/```[A-Za-z0-9_-]*\s*/g, '')
-      .replace(/```/g, '')
-      .replace(/^\s*(?:master\s*prompt|البرومبت الرئيسي)\s*[:：-]\s*/i, '')
-      .trim()
-      .slice(0, 16000);
+  const MASTER_PROMPT_TECHNICAL_LABEL =
+    /^(?:(?:duration(?:Seconds|_seconds)?|total[ _]?duration|aspect[ _]?ratio|resolution|frame[ _]?rate|fps|language|script[ _]?language|on[ _-]?screen[ _-]?(?:copy|language)|text[ _-]?direction|direction|depth[ _-]?mode|enable25D|2\.5\s*D|3D)\b\s*[:=–—-])/i;
 
-  const buildLocalMasterPrompt = (
-    idea: string,
-    durationLabel: string,
-    aspectRatio: string,
-    languageName: string,
-    fps: number,
-    direction: string,
-  ): string =>
+  const stripTechnicalMasterPromptLines = (text: string): string =>
+    text
+      .split(/\r?\n/)
+      .filter((line) => {
+        const trimmed = line.trim();
+        if (!trimmed) return true;
+        const normalizedLine = trimmed.replace(/^[\s>#*_`~\-–—•]+/, '').trim();
+        if (!normalizedLine) return true;
+        if (MASTER_PROMPT_TECHNICAL_LABEL.test(normalizedLine)) return false;
+        if (
+          /^(?:hard\s+(?:constraints?|top-bar\s+settings)|technical\s+settings|video\s+settings)\b/i.test(
+            normalizedLine,
+          )
+        ) {
+          return false;
+        }
+        if (
+          /(?:durationSeconds|duration_seconds|aspectRatio|frameRate)\s*=/i.test(
+            normalizedLine,
+          )
+        ) {
+          return false;
+        }
+        const technicalHits = (
+          normalizedLine.match(
+            /\b(?:duration|seconds?|aspect[ _]?ratio|resolution|fps|frame[ _]?rate|language|text[ _]?direction|direction|RTL|LTR|2\.5\s*D|25D|depth[ _]?mode)\b/gi,
+          ) || []
+        ).length;
+        if (technicalHits >= 3) return false;
+        if (
+          technicalHits >= 2 &&
+          /^(?:create|make|render|produce|generate|format)\b/i.test(normalizedLine)
+        ) {
+          return false;
+        }
+        return true;
+      })
+      .join('\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+
+  const normalizeMasterPromptText = (raw: string): string =>
+    stripTechnicalMasterPromptLines(
+      raw
+        .replace(/```[A-Za-z0-9_-]*\s*/g, '')
+        .replace(/```/g, '')
+        .replace(/^\s*(?:master\s*prompt|البرومبت الرئيسي)\s*[:：-]\s*/i, '')
+        .trim(),
+    ).slice(0, 16000);
+
+  const buildLocalMasterPrompt = (idea: string): string =>
     [
-      `Create a ${durationLabel}-second ${aspectRatio} short-form motion-graphics video about the following idea: ${idea}`,
+      `Creative master prompt for: ${idea}`,
       '',
-      `HARD CONSTRAINTS (never change): durationSeconds=${durationLabel}; aspectRatio=${aspectRatio}; fps=${fps}; language=${languageName}; direction=${direction}.`,
       'Audience: people who care about the idea and need a fast, concrete payoff.',
-      'Hook: open with a bold, specific tension or surprising claim in the first 2 seconds — no generic introduction.',
-      'Narrative: move from tension to a concrete mechanism or demonstration, then land a clear takeaway.',
+      'Hook: open with a bold, specific tension or surprising claim immediately — no generic introduction.',
+      'Narrative flow: move from tension to a concrete mechanism or demonstration, then land a clear takeaway.',
       'Scene plan: 5–7 distinct beats with one idea each; label every beat explicitly with "SCENE 1 —", "SCENE 2 —", "SCENE 3 —" so the scene splitter can preserve each beat.',
-      'Visual direction: rich custom motion graphics, layered parallax depth, topic-specific SVG diagrams, precise charts, and smooth spring choreography. Avoid generic cards, progress bars, and repeated skeletons.',
-      `On-screen copy language: ${languageName}. Keep all labels in that language and respect the ${direction} text direction.`,
+      'Visual scene descriptions: rich custom motion graphics, layered parallax, topic-specific SVG diagrams, precise charts, and smooth spring choreography. Avoid generic cards, progress bars, and repeated skeletons.',
+      'On-screen text ideas: short, concrete phrases attached to each visual or diagram — never floating caption-style strips or lower-center pills.',
       'Pacing: energetic, readable, and continuous — every scene needs an entrance, an idle beat, and a state change.',
-      'Asset handling: if uploaded logos are present, reveal them in the intro or outro; if screenshots are present, show them in a dedicated 2.5D UI showcase. Never omit an uploaded asset.',
+      'Asset handling: if uploaded logos are present, reveal them in the intro or outro; if screenshots are present, show them in a dedicated glassmorphic UI showcase. Never omit an uploaded asset.',
     ].join('\n');
 
   const handleGenerateMasterPrompt = async (req: Request, res: Response) => {
@@ -11499,29 +11536,6 @@ async function startServer() {
       return;
     }
 
-    const scriptLanguage = normalizeVideoLanguage(
-      body.scriptLanguage ?? body.language,
-      studioSettings.scriptLanguage,
-    );
-    const languageName = videoLanguageName(scriptLanguage);
-    const targetDuration = normalizeTargetDuration(body.targetDuration);
-    const durationLabel =
-      targetDuration === 'auto' ? '30–60' : String(targetDuration);
-    const aspectRatio =
-      body.aspectRatio === '16:9' || body.aspectRatio === '1:1' || body.aspectRatio === '9:16'
-        ? body.aspectRatio
-        : studioSettings.aspectRatio;
-    const requestedFps = Number(body.fps);
-    const fps =
-      requestedFps === 30 || requestedFps === 60
-        ? requestedFps
-        : studioSettings.fps;
-    const languageDirection = getVideoLanguage(scriptLanguage).dir.toUpperCase();
-    const direction =
-      body.direction === 'LTR' || body.direction === 'RTL'
-        ? body.direction
-        : languageDirection;
-    const visualOnlyMode = body.voiceoverEnabled === false;
     const requestedUserAssets = normalizeUserAssets(body.userAssets);
     const userAssetLines = buildUserAssetPromptLines(requestedUserAssets);
     const localMapPrompt = buildLocalMapDatasetPrompt(idea);
@@ -11538,37 +11552,27 @@ async function startServer() {
     const systemPrompt = [
       'You are a senior creative director and prompt engineer for an AI motion-graphics video studio.',
       'Turn the user idea into ONE complete MASTER PROMPT that another AI scene generator can execute directly.',
-      'Return ONLY the master prompt text. No markdown fences, no commentary, no bullet-less vague summary.',
-      'These are HARD, non-negotiable active top-bar settings. Copy them exactly and never contradict them anywhere in the master prompt:',
-      `- durationSeconds: ${durationLabel}; aspectRatio: ${aspectRatio}; fps: ${fps}; language: ${languageName}; direction: ${direction}.`,
+      'Return ONLY the master prompt text. No markdown fences, no commentary, no settings block, no vague summary.',
+      'Write ONLY creative content: the hook, narrative flow, visual scene descriptions, on-screen text ideas, and pacing.',
+      'NEVER include technical video settings anywhere in the master prompt — no duration or seconds, aspect ratio, resolution, frame rate/fps, language, text direction (RTL/LTR), depth mode, 2.5D/3D, or similar setup values. The studio applies the user\'s active setup controls automatically, so do not mention, repeat, or invent them.',
+      'Do not echo technical preferences from the idea and do not add a constraints header or metadata line. Focus purely on the story and visuals.',
       'The master prompt MUST specify:',
-      `- Objective and core message, the target audience, and the exact durationSeconds=${durationLabel}.`,
-      `- Format: ${aspectRatio} short-form video at ${fps}fps with a strong 2-second hook, clear narrative arc, and a concrete takeaway.`,
-      `- Delivery pacing: ${studioSettings.scriptPacing}; match the scene count and cut rhythm to that pace.`,
-      '- A scene-by-scene beat sheet with approximate seconds, one distinct visual idea per scene, and no repeated layout skeleton.',
+      '- A bold hook and core message, the target audience, and the emotional payoff.',
+      '- A narrative flow from tension to a concrete mechanism or demonstration and a clear takeaway.',
+      '- A scene-by-scene beat sheet with one distinct visual idea per scene and no repeated layout skeleton.',
       '- EXPLICIT SCENE MARKERS: every beat must start on a new line with "SCENE 1 —", "SCENE 2 —", "SCENE 3 —" (continuing in order) so the renderer can split each beat into its own Scene{N}.tsx file. Never hide multiple beats inside one paragraph.',
-      visualOnlyMode
-        ? '- Visual-only mode is active: define every SCENE marker explicitly so even a very short video keeps its multi-beat split instead of collapsing into one scene.'
-        : '- Preserve the explicit SCENE markers even when voiceover is enabled; they are the authoritative scene boundaries.',
-      `- Visual direction: topic-specific metaphors, diagrams, data visualization, kinetic typography, layered parallax, continuous motion, use real installed icon/map/chart/shape libraries discovered by the host, StickmanRig characters for human action, and deliberate color usage.`,
+      '- Visual direction: topic-specific metaphors, diagrams, data visualization, kinetic typography, layered parallax, continuous motion, and deliberate color usage.',
       '- Hard prohibition on generic progress-bar/checklist/KPI-card filler unless the idea is genuinely about measurement.',
-      `- On-screen copy language: ${languageName}; respect ${direction} text direction and never leave English placeholders when the video language is not English.`,
-      scriptLanguage === 'en'
-        ? '- The video language is English: every visible label and scene caption must be English. Never use Arabic text anywhere in the video copy.'
-        : `- The video language is ${languageName}: never use Arabic copy unless the selected language is Arabic, and never leave English placeholders.`,
-      '- Asset handling: uploaded logos get an intro/outro hero reveal; uploaded screenshots get a dedicated glassmorphic 2.5D UI showcase. Never omit an uploaded asset.',
-      'Write the prompt in English for maximum model reliability, but clearly state the on-screen copy language and SCENE markers.',
+      '- On-screen text ideas: short, concrete phrases that belong to each visual diagram, title, or structured element — never floating caption-style strips or lower-center pills.',
+      '- Asset handling: uploaded logos get an intro/outro hero reveal; uploaded screenshots get a dedicated glassmorphic UI showcase. Never omit an uploaded asset.',
+      'Write the master prompt in English for maximum model reliability.',
       ...(userAssetLines.length > 0 ? ['', ...userAssetLines] : []),
       ...(localMapPrompt ? ['', localMapPrompt] : []),
     ].join('\n');
 
     const userPrompt = [
       `User idea: ${idea}`,
-      `HARD top-bar settings — durationSeconds=${durationLabel}; aspectRatio=${aspectRatio}; fps=${fps}; language=${languageName}; direction=${direction}. Do not change them.`,
-      `Target duration: ${durationLabel} seconds`,
-      `Aspect ratio: ${aspectRatio}`,
-      `Frame rate: ${fps}fps`,
-      `On-screen language: ${languageName} (${direction})`,
+      'Return a creative-only master prompt about this idea. Do not include any production settings or setup values; the studio applies them separately.',
       'Use explicit SCENE 1, SCENE 2, SCENE 3… markers for every beat.',
       requestedUserAssets.length > 0
         ? `Uploaded assets: ${requestedUserAssets
@@ -11624,14 +11628,7 @@ async function startServer() {
       return;
     }
 
-    const prompt = buildLocalMasterPrompt(
-      idea,
-      durationLabel,
-      aspectRatio,
-      languageName,
-      fps,
-      direction,
-    );
+    const prompt = buildLocalMasterPrompt(idea);
     res.json({
       prompt,
       source: 'template',
