@@ -33,9 +33,13 @@ const SITE_DESCRIPTIONS: Record<Lang, string> = {
 const I18nContext = createContext<I18nValue | null>(null);
 
 function readInitialLang(): Lang {
-  if (typeof window === 'undefined') return 'ar';
-  const stored = window.localStorage.getItem(STORAGE_KEY);
-  return stored === 'en' ? 'en' : 'ar';
+  if (typeof window === 'undefined') return 'en';
+  try {
+    const stored = window.localStorage.getItem(STORAGE_KEY);
+    return stored === 'ar' || stored === 'en' ? stored : 'en';
+  } catch {
+    return 'en';
+  }
 }
 
 export function I18nProvider({ children }: { children: ReactNode }) {

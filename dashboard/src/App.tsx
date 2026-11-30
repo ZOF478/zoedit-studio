@@ -115,6 +115,7 @@ const CAPTION_STORAGE_KEY = 'zoedit-studio-caption-settings-v1';
 const WORKSPACE_LAYOUT_KEY = 'zoedit-studio-workspace-layout-v2';
 const WORKSPACE_SETTINGS_KEY = 'zoedit-studio-workspace-settings-v1';
 const RESET_PENDING_STORAGE_KEY = 'zoedit-studio-reset-pending-v1';
+const NOTIFICATION_BANNER_DISMISSED_KEY = 'zoedit-studio-notification-banner-dismissed-v1';
 
 const LEGACY_STORAGE_PREFIX = ['zof', 'studio'].join('-');
 const STORAGE_SUFFIXES = [
@@ -977,7 +978,14 @@ export default function App() {
 
   const [notificationPermission, setNotificationPermission] =
     useState<NotificationPermissionState>(() => getNotificationPermission());
-  const [notificationBannerDismissed, setNotificationBannerDismissed] = useState(false);
+  const [notificationBannerDismissed, setNotificationBannerDismissed] = useState(() => {
+    if (typeof window === 'undefined') return false;
+    try {
+      return window.localStorage.getItem(NOTIFICATION_BANNER_DISMISSED_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
   const [toast, setToast] = useState<{
     id: number;
     title: string;
@@ -1029,6 +1037,7 @@ export default function App() {
         SFX_STORAGE_KEY,
         DEPTH_25D_STORAGE_KEY,
         RESPECT_SAFE_ZONE_STORAGE_KEY,
+        NOTIFICATION_BANNER_DISMISSED_KEY,
         'zoedit-studio-lang',
       ];
       for (const key of keys) {
@@ -2806,6 +2815,25 @@ export default function App() {
         disabled={isRendering}
       />
 
+      {!notificationBannerDismissed ? (
+        <div className="shrink-0 px-2 pt-2">
+          <div className="ms-auto w-full max-w-md">
+            <NotificationPermissionBanner
+              permission={notificationPermission}
+              onEnable={() => void handleEnableNotifications()}
+              onDismiss={() => {
+                setNotificationBannerDismissed(true);
+                try {
+                  window.localStorage.setItem(NOTIFICATION_BANNER_DISMISSED_KEY, 'true');
+                } catch {
+                  // Dismissal persistence is best-effort in private mode.
+                }
+              }}
+            />
+          </div>
+        </div>
+      ) : null}
+
       <div className="flex h-9 shrink-0 items-center gap-1 border-b border-white/8 bg-[#080B11] px-2 lg:hidden">
         {mobilePanes.map((pane) => {
           const Icon = pane.icon;
@@ -3146,16 +3174,6 @@ export default function App() {
           isRendering={isRendering}
         />
       </main>
-
-      {!notificationBannerDismissed ? (
-        <div className="fixed bottom-3 end-3 z-40 w-[min(92vw,360px)]">
-          <NotificationPermissionBanner
-            permission={notificationPermission}
-            onEnable={() => void handleEnableNotifications()}
-            onDismiss={() => setNotificationBannerDismissed(true)}
-          />
-        </div>
-      ) : null}
 
       <ApiSettingsDrawer
         open={settingsOpen}
