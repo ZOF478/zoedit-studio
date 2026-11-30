@@ -8,12 +8,19 @@ import { fileURLToPath } from 'node:url';
 const BIN_DIR = path.dirname(fileURLToPath(import.meta.url));
 const CLI_TARGET = path.join(BIN_DIR, 'zoedit-studio.mjs');
 
+function normalizePathEntry(entry) {
+  const resolved = path.resolve(entry);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
 function isOnPath(dir) {
+  const target = normalizePathEntry(dir);
   const pathEntries = (process.env.PATH || '')
     .split(path.delimiter)
     .map((entry) => entry.trim())
-    .filter(Boolean);
-  return pathEntries.includes(dir);
+    .filter(Boolean)
+    .map(normalizePathEntry);
+  return pathEntries.includes(target);
 }
 
 function warnIfOffPath(dir, binPath) {

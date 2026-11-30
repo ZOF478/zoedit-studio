@@ -1,11 +1,13 @@
 #!/usr/bin/env node
 
-import { execFile, spawn } from 'node:child_process';
+import { execFile, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { runNpmSync } from '../scripts/npm-command.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(__dirname, '..');
@@ -16,6 +18,8 @@ const LOCAL_BIN_DIR = path.join(PROJECT_ROOT, 'node_modules', '.bin');
 const PROJECT_DIR_NAME = path.basename(PROJECT_ROOT).toLowerCase();
 const STATE_DIR = path.join(os.homedir(), '.zoedit-studio');
 const RUNTIME_STATE_FILE = path.join(STATE_DIR, 'runtime.json');
+const PROJECT_REQUIRE = createRequire(path.join(PROJECT_ROOT, 'package.json'));
+const DASHBOARD_REQUIRE = createRequire(path.join(DASHBOARD_DIR, 'package.json'));
 
 process.env.PATH = [LOCAL_BIN_DIR, process.env.PATH].filter(Boolean).join(path.delimiter);
 process.chdir(PROJECT_ROOT);
@@ -26,7 +30,7 @@ const PORT_SCAN_START = 4789;
 const PORT_SCAN_END = 4809;
 const REMOTION_PORT_START = 3333;
 const REMOTION_PORT_END = 3353;
-const READY_TIMEOUT_MS = 60_000;
+const READY_TIMEOUT_MS = 180_000;
 const POLL_INTERVAL_MS = 400;
 const SSH_ENV_KEYS = ['SSH_CONNECTION', 'SSH_CLIENT', 'SSH_TTY'];
 
@@ -120,6 +124,170 @@ Examples:
 function fail(message) {
   console.error(`zoedit-studio: ${message}`);
   process.exit(1);
+}
+
+function hasPackage(requireFn, name) {
+  try {
+    requireFn.resolve(`${name}/package.json`);
+    return true;
+  } catch {
+    try {
+      requireFn.resolve(name);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
+
+function resolvePackageFile(requireFn, packageName, relativeFile) {
+  try {
+    const packageJson = requireFn.resolve(`${packageName}/package.json`);
+    const candidate = path.join(path.dirname(packageJson), relativeFile);
+    if (fs.existsSync(candidate)) return candidate;
+  } catch {
+    // Fall through to direct path checks.
+  }
+  return null;
+}
+
+function resolveTsxCli() {
+  const local = path.join(DASHBOARD_DIR, 'node_modules', 'tsx', 'dist', 'cli.mjs');
+  if (fs.existsSync(local)) return local;
+  return (
+    resolvePackageFile(DASHBOARD_REQUIRE, 'tsx', 'dist/cli.mjs') ||
+    resolvePackageFile(PROJECT_REQUIRE, 'tsx', 'dist/cli.mjs')
+  );
+}
+
+function resolveRemotionCli() {
+  const local = path.join(
+    PROJECT_ROOT,
+    'node_modules',
+    '@remotion',
+    'cli',
+    'remotion-cli.js',
+  );
+  if (fs.existsSync(local)) return local;
+  return resolvePackageFile(PROJECT_REQUIRE, '@remotion/cli', 'remotion-cli.js');
+}
+
+function dashboardDependenciesReady() {
+  return ['express', 'tsx', 'vite', 'react', 'remotion', 'msedge-tts'].every((name) =>
+    hasPackage(DASHBOARD_REQUIRE, name),
+  );
+}
+
+function installDependencies(args, cwd, label) {
+  console.log(`zoedit-studio: installing ${label} dependencies (one-time setup)...`);
+  const result = runNpmSync(args, {
+    cwd,
+    stdio: 'inherit',
+    timeout: 15 * 60 * 1000,
+    env: {
+      npm_config_global: 'false',
+      npm_config_prefix: cwd,
+      npm_config_production: 'false',
+    },
+  });
+  if (result.error) {
+    console.error(`zoedit-studio: could not run npm: ${result.error.message}`);
+    return false;
+  }
+  if (result.status !== 0) {
+    console.error(`zoedit-studio: ${label} dependency installation failed (exit ${result.status}).`);
+    return false;
+  }
+  console.log(`zoedit-studio: ${label} dependencies are ready.`);
+  return true;
+}
+
+function ensureRuntimeDependencies() {
+  if (!resolveRemotionCli()) {
+    if (
+      !installDependencies(
+        ['install', '--no-audit', '--no-fund', '--loglevel=error', '--ignore-scripts'],
+        PROJECT_ROOT,
+        'project',
+      )
+    ) {
+      fail(
+        'project dependencies are missing. Re-run `npm install -g .` or run `npm install` inside the Zoedit Studio project directory.',
+      );
+    }
+  }
+
+  if (!resolveTsxCli() || !dashboardDependenciesReady()) {
+    if (
+      !installDependencies(
+        [
+          'install',
+          '--legacy-peer-deps',
+          '--include=dev',
+          '--no-audit',
+          '--no-fund',
+          '--loglevel=error',
+        ],
+        DASHBOARD_DIR,
+        'dashboard',
+      )
+    ) {
+      fail(
+        'dashboard dependencies could not be installed automatically. Check network access and permissions, then run `npm --prefix dashboard install --legacy-peer-deps`.',
+      );
+    }
+  }
+
+  if (!resolveRemotionCli()) {
+    fail(
+      'Remotion CLI is missing after installation. Re-run `npm install -g .` and make sure install scripts are not disabled.',
+    );
+  }
+  if (!resolveTsxCli()) {
+    fail(
+      'TypeScript runtime (tsx) is missing after installation. Re-run `npm --prefix dashboard install --legacy-peer-deps`.',
+    );
+  }
+}
+
+function checkNodeVersion() {
+  const [major, minor] = process.versions.node.split('.').map(Number);
+  const supported =
+    major >= 24 ||
+    (major === 22 && minor >= 13) ||
+    (major === 20 && minor >= 19);
+  if (!supported) {
+    fail(
+      `Node.js ${process.versions.node} is not supported. Install Node.js 20.19+, 22.13+, or 24+ from https://nodejs.org and try again.`,
+    );
+  }
+}
+
+function commandAvailable(command, args = ['--version']) {
+  try {
+    const result = spawnSync(command, args, {
+      stdio: 'ignore',
+      windowsHide: true,
+      timeout: 5000,
+    });
+    return !result.error && result.status === 0;
+  } catch {
+    return false;
+  }
+}
+
+function checkMediaTools() {
+  if (!commandAvailable('ffmpeg', ['-version']) || !commandAvailable('ffprobe', ['-version'])) {
+    const installHint =
+      process.platform === 'win32'
+        ? 'winget install Gyan.FFmpeg (or choco install ffmpeg)'
+        : process.platform === 'darwin'
+          ? 'brew install ffmpeg'
+          : 'install ffmpeg with your package manager (for example: sudo apt install ffmpeg)';
+    console.warn(
+      `zoedit-studio: ffmpeg/ffprobe were not found on PATH. The dashboard will still start, but video export and audio duration probing require them. Install with: ${installHint}`,
+    );
+  }
 }
 
 function parseArgs(argv) {
@@ -260,6 +428,15 @@ function runCommand(command, args) {
 
 async function findPidsOnPort(port) {
   const collectors = [
+    async () => {
+      if (process.platform !== 'win32') return '';
+      const output = await runCommand('netstat', ['-ano', '-p', 'tcp']);
+      return output
+        .split(/\r?\n/)
+        .filter((line) => /\bLISTENING\b/i.test(line) && line.includes(`:${port}`))
+        .map((line) => line.trim().split(/\s+/).pop() || '')
+        .join('\n');
+    },
     async () => runCommand('lsof', ['-ti', `tcp:${port}`, '-sTCP:LISTEN']),
     async () => {
       const output = await runCommand('ss', ['-ltnpH', `sport = :${port}`]);
@@ -402,19 +579,17 @@ async function resolveRemotionPort(host, excludedPorts = []) {
 }
 
 function resolveServerCommand() {
-  const tsxCli = path.join(DASHBOARD_DIR, 'node_modules', 'tsx', 'dist', 'cli.mjs');
-  if (fs.existsSync(tsxCli)) {
-    return { command: process.execPath, args: [tsxCli, SERVER_ENTRY], shell: false };
+  const tsxCli = resolveTsxCli();
+  if (!tsxCli) {
+    fail(
+      'TypeScript runtime (tsx) is missing. Re-run `npm --prefix dashboard install --legacy-peer-deps`.',
+    );
   }
-  return {
-    command: process.platform === 'win32' ? 'npx.cmd' : 'npx',
-    args: ['tsx', SERVER_ENTRY],
-    shell: process.platform === 'win32',
-  };
+  return { command: process.execPath, args: [tsxCli, SERVER_ENTRY], shell: false };
 }
 
 function spawnServer(port, host, remotionPort) {
-  const { command, args, shell } = resolveServerCommand();
+  const { command, args } = resolveServerCommand();
   return spawn(command, args, {
     cwd: DASHBOARD_DIR,
     env: {
@@ -426,7 +601,7 @@ function spawnServer(port, host, remotionPort) {
     },
     stdio: 'inherit',
     detached: process.platform !== 'win32',
-    shell,
+    shell: false,
     windowsHide: true,
   });
 }
@@ -578,11 +753,20 @@ function openBrowser(url) {
 }
 
 async function waitForReady(port, host, child) {
-  const deadline = Date.now() + READY_TIMEOUT_MS;
+  const startedAt = Date.now();
+  const deadline = startedAt + READY_TIMEOUT_MS;
+  let lastProgressAt = 0;
   while (Date.now() < deadline) {
     if (child.exitCode !== null || child.signalCode !== null) return null;
     const health = await fetchHealth(port, host);
     if (health) return health;
+    const elapsed = Date.now() - startedAt;
+    if (elapsed - lastProgressAt >= 5000) {
+      lastProgressAt = elapsed;
+      console.log(
+        `zoedit-studio: waiting for the dashboard to become ready (${Math.round(elapsed / 1000)}s)...`,
+      );
+    }
     await delay(POLL_INTERVAL_MS);
   }
   return null;
@@ -646,6 +830,11 @@ async function main() {
     process.stdin.resume();
   }
 
+  checkNodeVersion();
+  console.log('zoedit-studio: checking local dependencies...');
+  ensureRuntimeDependencies();
+  checkMediaTools();
+
   const resolution = await resolveServerPort(options.port, options.host);
   const url = `http://localhost:${resolution.port}`;
 
@@ -682,7 +871,7 @@ async function main() {
 
   const health = await waitForReady(resolution.port, options.host, serverProcess);
   if (!health) {
-    console.error('zoedit-studio: dashboard server did not become ready in time.');
+    console.error(`zoedit-studio: dashboard server did not become ready within ${Math.round(READY_TIMEOUT_MS / 1000)}s. Check that dependencies installed correctly and review the server output above.`);
     shutdown(1);
     return;
   }

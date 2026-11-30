@@ -108,7 +108,7 @@ Zoedit Studio is built with care on:
 
 - **Node.js v20+** — use `20.19+`, `22.13+`, or `24+`.
 - **npm** — included with Node.js.
-- **FFmpeg** — required for video rendering and audio muxing.
+- **FFmpeg** — required for video rendering and audio muxing (the dashboard still launches without it and prints an install hint).
 
 Verify everything in one command:
 
@@ -128,7 +128,7 @@ cd zoedit-studio
 npm install -g .
 ```
 
-`npm install -g .` registers the `zoedit-studio` command in the global PATH on Windows, macOS, and Linux. Its `postinstall` step automatically installs the dashboard dependencies and verifies the global command, so the first launch works immediately. If the global npm prefix is not writable, run `npm run setup`; it falls back to a user-local launcher under `~/.local/bin` (or `~/bin`). For development from a clone, `npm link` links the same command without reinstalling.
+`npm install -g .` registers the `zoedit-studio` command in the global PATH on Windows, macOS, and Linux. Its `postinstall` step automatically installs the dashboard dependencies and verifies the global command, so the first launch works immediately. If install scripts are skipped (for example with `sudo`, `--ignore-scripts`, or a restricted global prefix), the first `zoedit-studio` run auto-installs any missing project/dashboard dependencies non-interactively before the readiness timer starts. No global `tsx` and no prebuilt `dashboard/dist` are required. If the global npm prefix is not writable, run `npm run setup`; it falls back to a user-local launcher under `~/.local/bin` (or `~/bin`). For development from a clone, `npm link` links the same command without reinstalling.
 
 ### Step 2 — Launch Zoedit Studio (choose your setup)
 

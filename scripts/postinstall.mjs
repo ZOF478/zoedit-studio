@@ -1,15 +1,17 @@
 #!/usr/bin/env node
 
-import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { runNpmSync } from './npm-command.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BIN = path.join(ROOT, 'bin', 'zoedit-studio.mjs');
 const DASHBOARD_DIR = path.join(ROOT, 'dashboard');
 const IS_WINDOWS = process.platform === 'win32';
+const DASHBOARD_REQUIRE = createRequire(path.join(DASHBOARD_DIR, 'package.json'));
 
 function log(message) {
   console.log(`zoedit-studio: ${message}`);
@@ -19,22 +21,12 @@ function warn(message) {
   console.warn(`zoedit-studio: ${message}`);
 }
 
-function runNpm(args, capture = false) {
-  const options = {
+function runNpm(args, capture = false, env = {}) {
+  return runNpmSync(args, {
     cwd: ROOT,
-    env: process.env,
     encoding: 'utf8',
     stdio: capture ? ['ignore', 'pipe', 'pipe'] : 'inherit',
-  };
-  if (process.env.npm_execpath) {
-    return spawnSync(process.execPath, [process.env.npm_execpath, ...args], {
-      ...options,
-      shell: false,
-    });
-  }
-  return spawnSync(IS_WINDOWS ? 'npm.cmd' : 'npm', args, {
-    ...options,
-    shell: IS_WINDOWS,
+    env,
   });
 }
 
@@ -47,9 +39,23 @@ function ensureExecutable() {
   }
 }
 
+function hasDashboardPackage(name) {
+  try {
+    DASHBOARD_REQUIRE.resolve(`${name}/package.json`);
+    return true;
+  } catch {
+    try {
+      DASHBOARD_REQUIRE.resolve(name);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
+
 function dashboardDependenciesReady() {
-  return ['express', 'tsx', 'vite', 'react', 'remotion', 'msedge-tts'].every((name) =>
-    fs.existsSync(path.join(DASHBOARD_DIR, 'node_modules', name)),
+  return ['express', 'tsx', 'vite', 'react', 'remotion', 'msedge-tts'].every(
+    hasDashboardPackage,
   );
 }
 
@@ -62,15 +68,24 @@ function installDashboardDependencies() {
   }
 
   log('installing dashboard dependencies (one-time setup)...');
-  const result = runNpm([
-    'install',
-    '--prefix',
-    DASHBOARD_DIR,
-    '--legacy-peer-deps',
-    '--no-audit',
-    '--no-fund',
-    '--loglevel=error',
-  ]);
+  const result = runNpm(
+    [
+      'install',
+      '--prefix',
+      DASHBOARD_DIR,
+      '--legacy-peer-deps',
+      '--include=dev',
+      '--no-audit',
+      '--no-fund',
+      '--loglevel=error',
+    ],
+    false,
+    {
+      npm_config_global: 'false',
+      npm_config_prefix: DASHBOARD_DIR,
+      npm_config_production: 'false',
+    },
+  );
 
   if (result.error) {
     warn(`could not install dashboard dependencies automatically (${result.error.message}).`);

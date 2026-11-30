@@ -2,6 +2,7 @@ import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http, { type Server as HttpServer } from 'node:http';
+import { createRequire } from 'node:module';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -122,6 +123,8 @@ const AUDIO_DIR = path.join(PROJECT_ROOT, 'public', 'audio');
 const SFX_DIR = path.join(PROJECT_ROOT, 'public', 'sfx');
 const OUT_DIR = path.join(PROJECT_ROOT, 'out');
 const REMOTION_ENTRY = path.join(PROJECT_ROOT, 'src', 'index.ts');
+const PROJECT_REQUIRE = createRequire(path.join(PROJECT_ROOT, 'package.json'));
+const DASHBOARD_REQUIRE = createRequire(path.join(DASHBOARD_DIR, 'package.json'));
 const GENERATED_DIR = path.join(PROJECT_ROOT, 'src', 'generated');
 const GENERATED_REGISTRY_FILE = path.join(GENERATED_DIR, 'index.ts');
 const GENERATED_FILE_PATTERN = /^(?:CustomScene_[A-Za-z0-9_]+|Scene\d+)$/;
@@ -3883,21 +3886,37 @@ function setTrackedStudioProcess(kind: StudioProcessKind, child: ChildProcess | 
   }
 }
 
+function resolvePackageFile(
+  requireFn: NodeJS.Require,
+  packageName: string,
+  relativeFile: string,
+): string | null {
+  try {
+    const packageJson = requireFn.resolve(`${packageName}/package.json`);
+    const candidate = path.join(path.dirname(packageJson), relativeFile);
+    return fs.existsSync(candidate) ? candidate : null;
+  } catch {
+    return null;
+  }
+}
+
 function resolveRemotionCli(): { command: string; args: string[] } {
-  const cliPath = path.join(
+  const localCli = path.join(
     PROJECT_ROOT,
     'node_modules',
     '@remotion',
     'cli',
     'remotion-cli.js',
   );
-  if (fs.existsSync(cliPath)) {
-    return { command: process.execPath, args: [cliPath] };
+  const cliPath = fs.existsSync(localCli)
+    ? localCli
+    : resolvePackageFile(PROJECT_REQUIRE, '@remotion/cli', 'remotion-cli.js');
+  if (!cliPath) {
+    throw new Error(
+      'Remotion CLI is not installed. Run `npm install -g .` again or run `npm install` inside the Zoedit Studio project directory.',
+    );
   }
-  return {
-    command: process.platform === 'win32' ? 'npx.cmd' : 'npx',
-    args: ['remotion'],
-  };
+  return { command: process.execPath, args: [cliPath] };
 }
 
 function openStudioLogFd(): number | null {
@@ -4177,18 +4196,28 @@ async function ensureRemotionStudio(): Promise<StudioLaunchResult> {
 }
 
 function findPidsOnPort(port: number): Promise<number[]> {
+  const command = process.platform === 'win32' ? 'netstat' : 'lsof';
+  const args =
+    process.platform === 'win32' ? ['-ano', '-p', 'tcp'] : ['-ti', `tcp:${port}`, '-sTCP:LISTEN'];
   return new Promise((resolve) => {
     execFile(
-      'lsof',
-      ['-ti', `tcp:${port}`, '-sTCP:LISTEN'],
-      { timeout: 5000, maxBuffer: 1024 * 1024 },
+      command,
+      args,
+      { timeout: 5000, maxBuffer: 4 * 1024 * 1024 },
       (error, stdout) => {
         if (error && !stdout) {
           resolve([]);
           return;
         }
-        const pids = String(stdout || '')
-          .split(/\s+/)
+        const output = String(stdout || '');
+        const values =
+          process.platform === 'win32'
+            ? output
+                .split(/\r?\n/)
+                .filter((line) => /\bLISTENING\b/i.test(line) && line.includes(`:${port}`))
+                .map((line) => line.trim().split(/\s+/).pop())
+            : output.split(/\s+/);
+        const pids = values
           .map((value) => Number(value))
           .filter((value) => Number.isInteger(value) && value > 0 && value !== process.pid);
         resolve(Array.from(new Set(pids)));
@@ -5618,11 +5647,15 @@ function runRemotionRender(
     const propsPath = options?.propsPath ?? path.join(OUT_DIR, `${job.id}.props.json`);
     writeJsonFile(propsPath, { data: videoData });
 
-    const args = [
-      '-n',
-      '19',
-      'npx',
-      'remotion',
+    let remotionCli: { command: string; args: string[] };
+    try {
+      remotionCli = resolveRemotionCli();
+    } catch (error) {
+      reject(error);
+      return;
+    }
+    const remotionArgs = [
+      ...remotionCli.args,
       'render',
       REMOTION_ENTRY,
       'MainComposition',
@@ -5632,19 +5665,29 @@ function runRemotionRender(
       '--overwrite',
     ];
     if (options?.frameRange) {
-      args.push(
+      remotionArgs.push(
         `--frames=${options.frameRange[0]}-${options.frameRange[1]}`,
         '--enforce-audio-track',
       );
     }
 
-    onLog('info', `nice -n 19 npx remotion render MainComposition → ${outputPath}`);
+    const useNice = process.platform !== 'win32';
+    const command = useNice ? 'nice' : remotionCli.command;
+    const args = useNice
+      ? ['-n', '19', remotionCli.command, ...remotionArgs]
+      : remotionArgs;
+    onLog(
+      'info',
+      `${useNice ? 'nice -n 19 ' : ''}remotion render MainComposition → ${outputPath}`,
+    );
 
-    const child = spawn('nice', args, {
+    const child = spawn(command, args, {
       cwd: PROJECT_ROOT,
       env: buildChildEnv(true),
       stdio: ['ignore', 'pipe', 'pipe'],
       detached: process.platform !== 'win32',
+      shell: false,
+      windowsHide: true,
     });
     trackExportProcess(child);
 
@@ -7212,12 +7255,17 @@ function runCommand(
 }
 
 async function runRootTypeScriptCheck(): Promise<{ ok: boolean; output: string }> {
-  return runCommand(
-    process.platform === 'win32' ? 'npx.cmd' : 'npx',
-    ['tsc', '--noEmit'],
-    PROJECT_ROOT,
-    180000,
-  );
+  const tscPath =
+    resolvePackageFile(PROJECT_REQUIRE, 'typescript', 'lib/tsc.js') ||
+    resolvePackageFile(DASHBOARD_REQUIRE, 'typescript', 'lib/tsc.js');
+  if (!tscPath) {
+    return {
+      ok: false,
+      output:
+        'TypeScript compiler is not installed. Run `npm --prefix dashboard install --legacy-peer-deps` or reinstall Zoedit Studio.',
+    };
+  }
+  return runCommand(process.execPath, [tscPath, '--noEmit'], PROJECT_ROOT, 180000);
 }
 
 function generatedTypeScriptErrors(output: string): string {
@@ -14747,8 +14795,8 @@ async function startServer() {
         'render',
         'info',
         tr(
-          `بدء npx remotion render MainComposition (${job.aspectRatio} @ ${job.fps}fps, concurrency=2, nice -n 19)...`,
-          `Starting npx remotion render MainComposition (${job.aspectRatio} @ ${job.fps}fps, concurrency=2, nice -n 19)...`,
+          `بدء remotion render MainComposition (${job.aspectRatio} @ ${job.fps}fps, concurrency=2)...`,
+          `Starting remotion render MainComposition (${job.aspectRatio} @ ${job.fps}fps, concurrency=2)...`,
         ),
       );
 
@@ -14808,7 +14856,19 @@ async function startServer() {
     void runPipeline();
   });
 
-  if (!IS_PROD) {
+  const distDir = path.join(DASHBOARD_DIR, 'dist');
+  const useBuiltDashboard = IS_PROD && fs.existsSync(path.join(distDir, 'index.html'));
+  if (useBuiltDashboard) {
+    app.use(express.static(distDir));
+    app.get('*', (_req: Request, res: Response) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  } else {
+    if (IS_PROD) {
+      console.warn(
+        '[dashboard] production build assets are missing; starting the Vite dev server so the first launch still works.',
+      );
+    }
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       root: DASHBOARD_DIR,
@@ -14816,14 +14876,6 @@ async function startServer() {
       appType: 'spa',
     });
     app.use(vite.middlewares);
-  } else {
-    const distDir = path.join(DASHBOARD_DIR, 'dist');
-    if (fs.existsSync(distDir)) {
-      app.use(express.static(distDir));
-      app.get('*', (_req: Request, res: Response) => {
-        res.sendFile(path.join(distDir, 'index.html'));
-      });
-    }
   }
 
   if (!IS_LOOPBACK_BIND) {
