@@ -185,11 +185,14 @@ export function buildRespectSafeZoneSection(options: {
 
 export function buildNonOverlapRules(captionSafeBottom: number): string {
   return [
-    '## STRICT NON-OVERLAP BOUNDING ZONES (mandatory)',
-    '- Any inline SVG character or illustration must live in a dedicated column/corner, never in the center of the content grid. Pin it with an explicit wrapper such as `left: 60` or `right: 60` and a fixed width/height.',
-    '- The character/illustration wrapper must NEVER overlap any text pill, badge, card, row, chart label, headline, subtitle, or caption. Reserve the column by shrinking the text/card area so the two bounding boxes are disjoint.',
-    `- Keep all pills, badges, and cards inside the middle 50% stage and within \`maxWidth: "85%"\`. They must not touch the character column, the top 22% headline, or the bottom ${captionSafeBottom}% caption zone.`,
-    '- Prefer separate layout regions (flex columns / absolute corners) over stacking text directly on top of illustrations. If a decorative SVG passes behind text, keep its opacity low and never position interactive content over the character.',
+    '## STRICT SPATIAL SEPARATION & NON-OVERLAP ZONES (mandatory)',
+    '- Define two disjoint layout zones before writing markup: a dedicated character/visual-acting zone (a fixed column or corner) and a separate typography/card safe zone. Each zone owns explicit bounds with clear margins between them.',
+    '- Any inline SVG character or illustration must live in the dedicated character zone, never in the center of the content grid. Pin it with an explicit wrapper such as `left: 60` or `right: 60` and a fixed width/height.',
+    '- NEVER place a stickman behind or overlapping main text. The character must never be occluded by text and must never occlude a text pill, badge, card, row, chart label, headline, subtitle, or caption. Reserve the column by shrinking the text/card area so the two bounding boxes are disjoint.',
+    '- Typography and cards stay in their own safe zone with a dark translucent backing (for example `background: "rgba(6,10,18,0.72)"`, plus a subtle border/backdrop blur) whenever they sit over busy artwork. Text must remain readable without relying on the character.',
+    `- Keep all pills, badges, and cards inside the middle 50% stage and within \`maxWidth: "85%"\`. They must not touch the character zone, the top 22% headline, or the bottom ${captionSafeBottom}% caption zone.`,
+    '- Prefer separate layout regions (flex columns / absolute corners) over stacking text directly on top of illustrations. Decorative background layers may pass behind content only at low opacity; the character and main text zones must never intersect.',
+    '- If the narration needs both a large character beat and a large data visual, split the frame into two clear regions (side-by-side where width allows, stacked with a divider in 9:16); never overlay them. Maintain at least a 32px visual gutter between zones.',
   ].join('\n');
 }
 

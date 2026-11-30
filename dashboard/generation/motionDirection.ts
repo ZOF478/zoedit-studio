@@ -70,7 +70,7 @@ export function buildCreativeDirectionPrompt(options: {
     '## MULTI-BEAT CHOREOGRAPHY (mandatory in every scene)',
     '- Every scene MUST contain at least three distinct motion beats: an entrance beat, an ongoing idle beat, and a visual state-change beat. A single fade-in is not acceptable.',
     '- Staggered spring entrances: every list item, card, badge, node, row, and icon enters with its own spring() whose delay is exactly `index * 12` frames. Never reveal a group as one block.',
-    '- Continuous subtle idle motion for the whole scene duration: floating sine drift, pulsing rings/halos, animated SVG path dashoffset or morphing blobs, slow orbit particles, or breathing scale. Motion must never freeze.',
+    '- Continuous subtle idle motion for the whole scene duration: damped spring breathing, eased interpolate() drift, pulsing rings/halos, animated SVG path dashoffset, morphing blobs, or slow orbit particles. Use only damped spring() or smooth eased interpolate() curves for breathing and gestures. Ban high-frequency sine-wave oscillation, erratic shaking, and jitter. Motion must never freeze.',
     '- Sync as many subtle SceneSfx cues as the concrete visual events warrant; there is NO fixed cue-count cap. Choose the best-fitting sounds from the entire installed SFX library for text reveals, UI interactions, chart/data reveals, card/object entrances, impacts, risers, and mid-scene transitions. Never add unsolicited generic or loud success dings, achievement bells, or celebration fanfares at the ending unless the user prompt explicitly asks for one.',
     '- Keep choreography readable: each beat should reinforce the narration instead of adding random noise.',
     '',
@@ -86,7 +86,7 @@ export function buildCreativeDirectionPrompt(options: {
 export const ICONS_AND_CHARACTERS_PROMPT = [
   '## ICONS, OBJECTS & ARTICULATED CHARACTERS (mandatory)',
   '- Use the installed icon libraries discovered in the inventory for every UI, tech, business, symbol, map, and brand icon. Import only what you use.',
-  '- Use StickmanRig for any character, workout, walking, running, pointing, lifting, or celebration beat. Never hand-draw a static stickman or a generic human silhouette when StickmanRig exists.',
+  '- Use StickmanRig for standard character actions (walking, running, pointing, lifting, celebrating). When the narration needs a precise emotional micro-action, a clean inline SVG stickman is allowed if it follows the smart acting, minimalist expression, grounded motion, and spatial separation rules.',
   '- Draw devices, clocks, maps, charts, and diagrams with the installed map/chart/shape libraries or clean inline <svg> geometry. A reference-like object must be a crisp, deliberate shape, not a crude guessed placeholder.',
   '- Build depth with CSS transforms (translateZ/scale/opacity/blur) on plain divs instead of 2.5D helper components.',
 ].join('\n');
@@ -126,11 +126,38 @@ export const STICKMAN_RIG_PROMPT = [
   '## STICKMAN RIG USAGE (smooth articulated human motion)',
   'import { StickmanRig } from "../components/StickmanRig";',
   '<StickmanRig pose="lift" prop="barbell" color={props.characterBody} accentColor={props.accentColor} progress={liftProgress} size={320} style={{ position: "absolute", bottom: "20%", left: "8%" }} />',
-  'Supported poses: "lift" | "walk" | "run" | "point" | "celebrate" | "idle". Supported props: "barbell" | "none". `progress` is a 0..1 number that smoothly drives the current action (for example bar lift height, stride energy, or arm extension). Use useCurrentFrame() + interpolate()/spring() to compute progress over props.durationInFrames. The rig is featureless by design: never add eyes, mouth, nose, or ears.',
+  'Supported poses: "lift" | "walk" | "run" | "point" | "celebrate" | "idle". Supported props: "barbell" | "none". `progress` is a 0..1 number that smoothly drives the current action (for example bar lift height, stride energy, or arm extension). Use useCurrentFrame() + interpolate()/spring() to compute progress over props.durationInFrames.',
+  'When the narration needs a more specific micro-action than the rig offers, build a custom inline SVG stickman with the same clean proportions and animate it with damped spring()/interpolate(). Keep the figure iconic: no realistic nose, ears, or detailed eyes.',
 ].join('\n');
 
 export const CHARACTER_POLICY_PROMPT = [
-  '## CHARACTER POLICY (StickmanRig)',
-  '- If a human figure strengthens the beat, ALWAYS use `<StickmanRig />` from "../components/StickmanRig" with a pose that matches the action instead of drawing a static figure.',
-  '- Animate the rig with spring() and interpolate() by feeding `progress` and by moving its wrapper; keep the character featureless (no eyes, mouth, nose, or ears).',
+  '## CHARACTER POLICY (context-aware stickman acting)',
+  '- If a human figure strengthens the beat, use `<StickmanRig />` from "../components/StickmanRig" when its poses fit, or a clean inline SVG stickman for the exact micro-action the narration demands. Never draw a realistic human.',
+  '- Infer the emotion, intent, and action from each scene narration before coding: confident pitch, confusion, shock, persuasion, sadness, thinking, speaking, warning, celebration, or explanation. Then choose posture, weight shift, head tilt, gaze direction, and hand gestures that tell that micro-story.',
+  '- Animate the figure with damped spring() and smooth interpolate() by feeding `progress` and moving its wrapper. Never use high-frequency sine oscillation, shaking, or jitter.',
+].join('\n');
+
+export const SMART_STICKMAN_ACTING_PROMPT = [
+  '## CONTEXT-AWARE SMART STICKMAN ACTING (mandatory when a character appears)',
+  '- No hardcoded pose defaults. Before coding a character, read the exact narration and infer: emotion, intent, action, energy level, and who the character is addressing.',
+  '- Translate that inference into a specific body posture, weight shift, head tilt, shoulder angle, gaze, and hand gesture. Examples of decisions: a confident pitch leans forward with an open presenting palm; confusion tilts the head and scratches the temple; shock pulls the torso back with lifted forearms; persuasion opens both hands toward the viewer; sadness drops the shoulders and lets the arms hang; thinking rests a hand at the chin; speaking keeps the torso upright with small beat gestures.',
+  '- Use at most 1–2 characters per scene. Give each a clear silhouette and a distinct acting idea; never duplicate the same neutral idle pose across consecutive scenes.',
+  '- The character must react to nearby visual events (chart reveal, warning, CTA) with a deliberate gaze or gesture, not random motion.',
+].join('\n');
+
+export const MINIMAL_EXPRESSION_PROMPT = [
+  '## MINIMALIST GEOMETRIC FACIAL CUES (smart & adaptive)',
+  '- Keep the face clean and iconic. NEVER draw a realistic nose, ears, detailed eyes, teeth, or realistic anatomy.',
+  '- You MAY add ultra-simple expressive vector strokes only when the emotion needs them: a small arc for a smile or frown, 1–2 brow lines for surprise or focus, a short angled line for concern, or a tiny circle/dot pair for eyes.',
+  '- For speaking beats, use a minimal mouth line/arc that pulses gently with the narration timing (damped spring or eased interpolate) instead of a realistic mouth.',
+  '- Facial cues must remain secondary to posture and gesture. If a cue adds clutter, remove it and let the body acting carry the emotion.',
+  '- Never animate facial strokes with high-frequency shaking; use one calm spring entrance and a slow eased pulse.',
+].join('\n');
+
+export const GROUNDED_MOTION_PROMPT = [
+  '## SMOOTH, GROUNDED MOTION — ZERO JITTER (mandatory)',
+  '- Anchor the character’s feet cleanly on a ground/stage plane. Use a single baseline y and keep planted feet fixed unless the action is an intentional step, jump, or walk.',
+  '- Animate every transition, breathing cycle, gesture, head tilt, and mouth pulse with damped `spring()` or smooth eased `interpolate()` curves. Never use high-frequency sine waves, random offsets, or erratic shaking.',
+  '- Breathing should be one slow eased cycle per scene (for example 2–4 gentle cycles across durationInFrames), never a rapid vibration.',
+  '- Anticipation and follow-through are allowed, but all motion must be damped and settle. No flicker, no per-frame random jitter, no sudden teleporting of limbs.',
 ].join('\n');

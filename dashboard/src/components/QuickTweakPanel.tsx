@@ -1,4 +1,4 @@
-import { Loader2, RotateCcw, Target, Wand2 } from 'lucide-react';
+import { Loader2, RotateCcw, Target, Wand2, Wrench } from 'lucide-react';
 import { useI18n } from '../i18n';
 
 interface QuickTweakTargetScene {
@@ -12,8 +12,11 @@ interface QuickTweakPanelProps {
   onChange: (value: string) => void;
   onSubmit: () => void;
   sceneCount: number;
-  targetScene?: QuickTweakTargetScene | null;
+  targetScenes?: QuickTweakTargetScene[];
   onResetTarget?: () => void;
+  onFix?: () => void;
+  fixAvailable?: boolean;
+  fixHighlighted?: boolean;
   disabled?: boolean;
   busy?: boolean;
   notice?: string | null;
@@ -28,31 +31,40 @@ export function QuickTweakPanel({
   onChange,
   onSubmit,
   sceneCount,
-  targetScene = null,
+  targetScenes = [],
   onResetTarget,
+  onFix,
+  fixAvailable = false,
+  fixHighlighted = false,
   disabled = false,
   busy = false,
   notice = null,
 }: QuickTweakPanelProps) {
   const { t } = useI18n();
   const canSubmit = Boolean(value.trim()) && !disabled && !busy;
-  const targetNumber = targetScene?.index ?? null;
+  const targetNumbers = targetScenes.map((scene) => scene.index);
   const targetLabel =
-    targetNumber === null
+    targetNumbers.length === 0
       ? null
       : t(
-          `الهدف: المشهد ${formatSceneNumber(targetNumber)}`,
-          `Target: Scene ${formatSceneNumber(targetNumber)}`
+          `الهدف: ${targetNumbers
+            .slice(0, 6)
+            .map((sceneNumber) => `المشهد ${formatSceneNumber(sceneNumber)}`)
+            .join('، ')}${targetNumbers.length > 6 ? ` +${targetNumbers.length - 6}` : ''}`,
+          `Target: ${targetNumbers
+            .slice(0, 6)
+            .map((sceneNumber) => `Scene ${formatSceneNumber(sceneNumber)}`)
+            .join(', ')}${targetNumbers.length > 6 ? ` +${targetNumbers.length - 6}` : ''}`
         );
   const placeholder =
-    targetNumber === null
+    targetNumbers.length === 0
       ? t(
           'مثال: اجعل الحركة أبطأ وغيّر المشهد الثاني إلى خط زمني متدرج.',
           'Example: slow the motion down and turn scene 2 into a stepped timeline.'
         )
       : t(
-          `عدّل رؤية أو حركة المشهد ${formatSceneNumber(targetNumber)}...`,
-          `Tweak Scene ${formatSceneNumber(targetNumber)} visuals or motion...`
+          `عدّل رؤية أو حركة ${targetNumbers.length > 1 ? 'المشاهد المحددة' : `المشهد ${formatSceneNumber(targetNumbers[0])}`}...`,
+          `Tweak ${targetNumbers.length > 1 ? 'the selected scenes' : `Scene ${formatSceneNumber(targetNumbers[0])}`} visuals or motion...`
         );
 
   return (
@@ -71,14 +83,17 @@ export function QuickTweakPanel({
               `Tweak the visuals or motion of ${sceneCount} generated scenes and re-render while reusing the current voiceover without regenerating it.`
             )}
           </p>
-          {targetScene && targetLabel ? (
+          {targetScenes.length > 0 && targetLabel ? (
             <div className="mt-2 flex min-w-0 flex-wrap items-center gap-1.5">
               <span className="inline-flex min-w-0 items-center gap-1.5 rounded-md border border-sky-400/35 bg-sky-500/12 px-2 py-1 text-[10px] font-bold text-sky-100">
                 <Target className="h-3 w-3 shrink-0 text-sky-300" />
                 <span className="truncate">{targetLabel}</span>
               </span>
               <span className="min-w-0 max-w-[180px] truncate text-[10px] text-slate-500">
-                {targetScene.title}
+                {targetScenes
+                  .slice(0, 3)
+                  .map((scene) => scene.title)
+                  .join(' · ')}
               </span>
               <button
                 type="button"
@@ -108,6 +123,31 @@ export function QuickTweakPanel({
           placeholder={placeholder}
           className="min-w-0 flex-1 rounded-lg border border-white/10 bg-[#080B11] px-3 py-2 text-xs text-slate-100 placeholder:text-slate-500 focus:border-sky-400/50 focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
         />
+        <button
+          type="button"
+          onClick={onFix}
+          disabled={!fixAvailable || disabled || busy || !onFix}
+          title={
+            fixHighlighted
+              ? t(
+                  'إصلاح المشاهد الاحتياطية/المكسورة تلقائياً',
+                  'Automatically fix fallback/broken scenes'
+                )
+              : t('إصلاح المشاهد المحددة', 'Fix the selected scenes')
+          }
+          className={`inline-flex cursor-pointer items-center justify-center gap-2 rounded-lg border px-4 py-2 text-xs font-bold transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+            fixHighlighted
+              ? 'border-amber-400/60 bg-amber-500/20 text-amber-100 hover:bg-amber-500/30'
+              : 'border-fuchsia-400/40 bg-fuchsia-500/15 text-fuchsia-100 hover:bg-fuchsia-500/25'
+          }`}
+        >
+          {busy ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          ) : (
+            <Wrench className="h-3.5 w-3.5" />
+          )}
+          <span>{t('إصلاح', 'Fix')}</span>
+        </button>
         <button
           type="submit"
           disabled={!canSubmit}

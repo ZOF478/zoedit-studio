@@ -11,6 +11,7 @@ import type {
   CaptionColors,
   ElevenLabsVoice,
   EmptyVoiceoverBehavior,
+  RenderProjectSnapshot,
   ScriptLanguage,
   SfxConfig,
   TtsVoice,
@@ -76,6 +77,7 @@ interface StudioSidePanelProps {
   sessionToken: string;
   historyKey: number;
   videoLanguage: ScriptLanguage;
+  onRestoreProject?: (snapshot: RenderProjectSnapshot) => void | Promise<void>;
   disabled?: boolean;
 }
 
@@ -130,6 +132,7 @@ export function StudioSidePanel({
   sessionToken,
   historyKey,
   videoLanguage,
+  onRestoreProject,
   disabled = false,
 }: StudioSidePanelProps) {
   const { t } = useI18n();
@@ -256,6 +259,7 @@ export function StudioSidePanel({
           apiBaseUrl={apiBaseUrl}
           sessionToken={sessionToken}
           refreshKey={historyKey}
+          onRestoreProject={onRestoreProject}
         />
       ) : null}
       </div>

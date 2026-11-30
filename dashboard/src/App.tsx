@@ -31,6 +31,7 @@ import type {
   ExportTargetDuration,
   FpsOption,
   RenderLogEntry,
+  RenderProjectSnapshot,
   RenderStepId,
   RenderStepState,
   ScriptLanguage,
@@ -953,6 +954,8 @@ export default function App() {
   const [generatedSceneCount, setGeneratedSceneCount] = useState(0);
   const [generatedScenes, setGeneratedScenes] = useState<GeneratedSceneSummary[]>([]);
   const [selectedSceneId, setSelectedSceneId] = useState<string | null>(null);
+  const [selectedScenes, setSelectedScenes] = useState<number[]>([]);
+  const [multiSelectScenes, setMultiSelectScenes] = useState(false);
   const [fallbackScenes, setFallbackScenes] = useState<number[]>([]);
   const [quickTweakTargetSceneId, setQuickTweakTargetSceneId] = useState<string | null>(null);
   const quickTweakTargetResetRef = useRef(false);
@@ -1173,6 +1176,13 @@ export default function App() {
       setSelectedSceneId((prev) =>
         prev && scenes.some((scene) => scene.id === prev) ? prev : scenes[0]?.id ?? null
       );
+      setSelectedScenes((prev) => {
+        const valid = prev.filter((sceneNumber) =>
+          scenes.some((scene) => scene.index === sceneNumber)
+        );
+        if (valid.length > 0) return valid;
+        return scenes[0]?.index ? [scenes[0].index] : [];
+      });
       setQuickTweakTargetSceneId((prev) => {
         if (prev && scenes.some((scene) => scene.id === prev)) return prev;
         if (quickTweakTargetResetRef.current) return null;
@@ -1834,20 +1844,44 @@ export default function App() {
     tweakInstruction?: string;
     targetSceneId?: string | null;
     targetSceneIndex?: number | null;
+    targetSceneIds?: string[];
+    targetSceneIndexes?: number[];
+    fixMode?: boolean;
     voiceoverScriptOverride?: string;
     forceSilent?: boolean;
   }) => {
     if (isRendering || !masterPrompt.trim()) return;
     const tweakInstruction = options?.tweakInstruction?.trim() || '';
-    const targetSceneId =
-      tweakInstruction && options?.targetSceneId ? options.targetSceneId : null;
-    const targetSceneIndex =
-      tweakInstruction &&
-      typeof options?.targetSceneIndex === 'number' &&
-      Number.isInteger(options.targetSceneIndex) &&
-      options.targetSceneIndex >= 1
-        ? options.targetSceneIndex
-        : null;
+    const targetSceneIds = tweakInstruction
+      ? Array.from(
+          new Set(
+            [
+              ...(Array.isArray(options?.targetSceneIds) ? options.targetSceneIds : []),
+              ...(options?.targetSceneId ? [options.targetSceneId] : []),
+            ].filter((value): value is string => Boolean(value && value.trim())),
+          ),
+        )
+      : [];
+    const targetSceneIndexes = tweakInstruction
+      ? Array.from(
+          new Set(
+            [
+              ...(Array.isArray(options?.targetSceneIndexes)
+                ? options.targetSceneIndexes
+                : []),
+              ...(typeof options?.targetSceneIndex === 'number'
+                ? [options.targetSceneIndex]
+                : []),
+            ].filter(
+              (value): value is number =>
+                Number.isInteger(value) && value >= 1,
+            ),
+          ),
+        ).sort((left, right) => left - right)
+      : [];
+    const targetSceneId = targetSceneIds[0] ?? null;
+    const targetSceneIndex = targetSceneIndexes[0] ?? null;
+    const fixMode = Boolean(options?.fixMode) && Boolean(tweakInstruction);
     const effectiveVoiceoverEnabled = options?.forceSilent
       ? false
       : voiceConfig.enabled;
@@ -1916,8 +1950,11 @@ export default function App() {
           ...(tweakInstruction
             ? {
                 tweakInstruction,
+                ...(targetSceneIds.length > 0 ? { targetSceneIds } : {}),
+                ...(targetSceneIndexes.length > 0 ? { targetSceneIndexes } : {}),
                 ...(targetSceneId ? { targetSceneId } : {}),
                 ...(targetSceneIndex ? { targetSceneIndex } : {}),
+                ...(fixMode ? { fixMode: true } : {}),
               }
             : {}),
           targetDuration,
@@ -2064,14 +2101,16 @@ export default function App() {
 
         if (Array.isArray(payload.fallbackScenes)) {
           const nextFallbacks = normalizeFallbackScenes(payload.fallbackScenes);
+          const targetSet = new Set(targetSceneIndexes);
           setFallbackScenes(
-            targetSceneIndex !== null
-              ? nextFallbacks.filter((sceneNumber) => sceneNumber !== targetSceneIndex)
+            targetSceneIndexes.length > 0
+              ? nextFallbacks.filter((sceneNumber) => !targetSet.has(sceneNumber))
               : nextFallbacks
           );
-        } else if (targetSceneIndex !== null) {
+        } else if (targetSceneIndexes.length > 0) {
+          const targetSet = new Set(targetSceneIndexes);
           setFallbackScenes((prev) =>
-            prev.filter((sceneNumber) => sceneNumber !== targetSceneIndex)
+            prev.filter((sceneNumber) => !targetSet.has(sceneNumber))
           );
         }
 
@@ -2262,6 +2301,9 @@ export default function App() {
     tweakInstruction?: string;
     targetSceneId?: string | null;
     targetSceneIndex?: number | null;
+    targetSceneIds?: string[];
+    targetSceneIndexes?: number[];
+    fixMode?: boolean;
   }) => {
     if (isRendering || !masterPrompt.trim()) return;
     const needsVoiceover =
@@ -2414,10 +2456,23 @@ export default function App() {
     if (isShortDuration(targetDuration)) setCleanBrollMode(true);
   };
 
-  const handleSelectTimelineScene = (scene: TimelineScene) => {
+  const handleSelectTimelineScene = (
+    scene: TimelineScene,
+    options?: { toggle?: boolean },
+  ) => {
     quickTweakTargetResetRef.current = false;
     setSelectedSceneId(scene.id);
     setQuickTweakTargetSceneId(scene.id);
+    setSelectedScenes((prev) => {
+      if (options?.toggle) {
+        const exists = prev.includes(scene.index);
+        const next = exists
+          ? prev.filter((sceneNumber) => sceneNumber !== scene.index)
+          : [...prev, scene.index];
+        return next.sort((left, right) => left - right);
+      }
+      return [scene.index];
+    });
     if (!exportedVideoUrl) return;
     const target = document.getElementById('studio-main-video') as HTMLVideoElement | null;
     if (!target) return;
@@ -2437,7 +2492,164 @@ export default function App() {
   const handleResetQuickTweakTarget = () => {
     quickTweakTargetResetRef.current = true;
     setQuickTweakTargetSceneId(null);
+    setSelectedScenes([]);
   };
+
+  const handleFixScenes = () => {
+    if (isRendering || generatedSceneCount === 0) return;
+    const targets =
+      fallbackScenes.length > 0
+        ? fallbackScenes
+        : selectedScenes.length > 0
+          ? selectedScenes
+          : [];
+    if (targets.length === 0) return;
+    const targetIds = generatedScenes
+      .filter((scene) => targets.includes(scene.index))
+      .map((scene) => scene.id);
+    void handleStartExport({
+      tweakInstruction: t(
+        'أعد توليد المشاهد المستهدفة بالكامل من نص التعليق الصوتي الحرفي الخاص بكل مشهد، مع تطبيق قواعد التمثيل الذكي للستيكمان والتعبيرات البسيطة والحركة الأرضية الناعمة والفصل الصارم بين مناطق الشخصية والنصوص. استخدم ملفات المشاهد المستهدفة فقط ولا تلمس أي ملف آخر. تجاهل تحذيرات TS6133 غير المتغيرات/الواردات غير المستخدمة.',
+        'Cleanly regenerate the targeted scenes from each scene’s exact voiceover segment text using the smart stickman acting, minimalist expression, grounded motion, and strict character/text spatial separation rules. Edit only the targeted scene files and do not touch any other file. Ignore TS6133 unused variable/import warnings.',
+      ),
+      targetSceneIds: targetIds,
+      targetSceneIndexes: targets,
+      fixMode: true,
+    });
+  };
+
+  const handleRestoreProject = useCallback(
+    async (snapshot: RenderProjectSnapshot) => {
+      const project = snapshot.project;
+      if (!project || !Array.isArray(project.scenes) || project.scenes.length === 0) {
+        throw new Error(
+          t(
+            'حالة المشروع المحفوظة غير صالحة أو لا تحتوي مشاهد.',
+            'The saved project state is invalid or has no scenes.',
+          ),
+        );
+      }
+
+      setMasterPrompt(snapshot.masterPrompt || project.topic || '');
+      setVoiceoverScript(
+        snapshot.voiceoverScript ||
+          project.scenes.map((scene) => scene.narration).join('\n\n'),
+      );
+      if (
+        typeof project.aiProvider === 'string' &&
+        AI_PROVIDERS.some((provider) => provider.id === project.aiProvider)
+      ) {
+        setSelectedAiProvider(project.aiProvider);
+      }
+      if (typeof project.aiModel === 'string' && project.aiModel.trim()) {
+        setSelectedAiModel(project.aiModel);
+      }
+      if (
+        typeof snapshot.targetDuration === 'string' &&
+        (snapshot.targetDuration === 'auto' ||
+          /^\d{1,3}(?:\.\d+)?$/.test(snapshot.targetDuration))
+      ) {
+        setTargetDuration(snapshot.targetDuration as ExportTargetDuration);
+      }
+      if (
+        typeof project.aspectRatio === 'string' &&
+        ASPECT_RATIO_VALUES.includes(project.aspectRatio as AspectRatio)
+      ) {
+        setAspectRatio(project.aspectRatio as AspectRatio);
+      }
+      if (FPS_VALUES.includes(Number(project.fps) as FpsOption)) {
+        setFps(Number(project.fps) as FpsOption);
+      }
+      if (typeof snapshot.enable25D === 'boolean') {
+        setEnable25D(snapshot.enable25D);
+      }
+      if (typeof project.scriptLanguage === 'string' && project.scriptLanguage.trim()) {
+        setScriptLanguage(normalizeVideoLanguage(project.scriptLanguage));
+      }
+      if (project.brandKit) {
+        setBrandKit({ ...DEFAULT_BRAND_KIT, ...project.brandKit });
+      }
+      setVoiceConfig((prev) => ({
+        ...prev,
+        enabled: project.voiceoverEnabled !== false,
+        provider: normalizeStoredVoiceProvider(project.voiceProvider, prev.provider),
+        voiceId: project.voiceId || prev.voiceId,
+        modelId: project.voiceModelId || prev.modelId,
+        stability: clampStoredNumber(
+          project.voiceStability,
+          prev.stability,
+          0,
+          1,
+        ),
+        similarityBoost: clampStoredNumber(
+          project.voiceSimilarityBoost,
+          prev.similarityBoost,
+          0,
+          1,
+        ),
+        style: clampStoredNumber(project.voiceStyle, prev.style, 0, 1),
+        speakerBoost:
+          typeof project.voiceSpeakerBoost === 'boolean'
+            ? project.voiceSpeakerBoost
+            : prev.speakerBoost,
+        speed: clampStoredNumber(project.voiceSpeed, prev.speed, 0.7, 1.2),
+      }));
+      setSfx({
+        enabled: project.sfxEnabled !== false,
+        volume: clampStoredNumber(project.sfxVolume, sfx.volume, 0, 1),
+      });
+      setCaptionsEnabled(Boolean(project.captionsEnabled));
+      setCaptionStyle(resolveCaptionStyle(project.captionAnimationStyle));
+      if (project.captionColors) {
+        setCaptionColors({
+          ...DEFAULT_CAPTION_COLORS,
+          ...project.captionColors,
+        });
+      }
+      setCaptionBottomOffset(
+        normalizeCaptionBottomOffset(project.captionBottomOffset),
+      );
+      setCaptionSize(normalizeCaptionSize(project.captionSize));
+      setCleanBrollMode(Boolean(project.cleanBrollMode));
+      setRespectSafeZone(
+        Boolean(project.respectSafeZone) && project.aspectRatio === '9:16',
+      );
+      setFallbackScenes(normalizeFallbackScenes(project.fallbackScenes));
+      const firstSceneId = project.scenes[0]?.id ?? null;
+      setSelectedSceneId(project.selectedSceneId || firstSceneId);
+      setQuickTweakTargetSceneId(project.selectedSceneId || firstSceneId);
+      setSelectedScenes(project.scenes[0] ? [1] : []);
+      quickTweakTargetResetRef.current = false;
+      setQuickTweakNotice(
+        t(
+          'تم تحميل الجلسة السابقة. يمكنك الآن فحص المشاهد أو إعادة تعديلها.',
+          'Previous session loaded. You can now inspect or re-edit the scenes.',
+        ),
+      );
+
+      if (snapshot.rendered?.url) {
+        setExportedVideoUrl(snapshot.rendered.url);
+        setRenderedVideo({
+          blobUrl: snapshot.rendered.url,
+          mimeType: 'video/mp4',
+          extension: 'mp4',
+          fileSizeBytes: snapshot.rendered.sizeBytes ?? 0,
+          downloadName: snapshot.rendered.file,
+        });
+      }
+
+      await refreshGeneratedScenes();
+      showToast(
+        t('تم تحميل الجلسة السابقة', 'Previous session loaded'),
+        t(
+          'تمت استعادة السكربت والمشاهد والصوت والإعدادات في المحرر.',
+          'The script, scenes, audio, and settings were restored in the editor.',
+        ),
+        'success',
+      );
+    },
+    [refreshGeneratedScenes, sfx.volume, showToast, t],
+  );
 
   const handleDownloadVideo = () => {
     if (!renderedVideo) return;
@@ -2472,6 +2684,25 @@ export default function App() {
 
   const quickTweakTargetScene =
     generatedScenes.find((scene) => scene.id === quickTweakTargetSceneId) ?? null;
+  const quickTweakTargetScenes = generatedScenes.filter((scene) =>
+    selectedScenes.includes(scene.index),
+  );
+  const quickTweakEffectiveTargets =
+    quickTweakTargetScenes.length > 0
+      ? quickTweakTargetScenes
+      : quickTweakTargetScene && !quickTweakTargetResetRef.current
+        ? [quickTweakTargetScene]
+        : [];
+  const quickTweakTargetIndexes = quickTweakEffectiveTargets.map((scene) => scene.index);
+  const quickTweakTargetIds = quickTweakEffectiveTargets.map((scene) => scene.id);
+  const fixTargetScenes =
+    fallbackScenes.length > 0
+      ? fallbackScenes
+      : selectedScenes.length > 0
+        ? selectedScenes
+        : [];
+  const fixAvailable = fixTargetScenes.length > 0;
+  const fixHighlighted = fallbackScenes.length > 0;
 
   const workspaceStyle = {
     '--left-pane': `${workspaceLayout.leftWidth}px`,
@@ -2695,6 +2926,7 @@ export default function App() {
                 sessionToken={sessionToken}
                 historyKey={historyKey}
                 videoLanguage={scriptLanguage}
+                onRestoreProject={handleRestoreProject}
                 disabled={isRendering}
               />
             </div>
@@ -2768,21 +3000,20 @@ export default function App() {
                   if (!instruction || isRendering || generatedSceneCount === 0) return;
                   void handleStartExport({
                     tweakInstruction: instruction,
-                    targetSceneId: quickTweakTargetScene?.id ?? null,
-                    targetSceneIndex: quickTweakTargetScene?.index ?? null,
+                    targetSceneIds: quickTweakTargetIds,
+                    targetSceneIndexes: quickTweakTargetIndexes,
                   });
                 }}
                 sceneCount={generatedSceneCount}
-                targetScene={
-                  quickTweakTargetScene
-                    ? {
-                        id: quickTweakTargetScene.id,
-                        index: quickTweakTargetScene.index,
-                        title: quickTweakTargetScene.title,
-                      }
-                    : null
-                }
+                targetScenes={quickTweakEffectiveTargets.map((scene) => ({
+                  id: scene.id,
+                  index: scene.index,
+                  title: scene.title,
+                }))}
                 onResetTarget={handleResetQuickTweakTarget}
+                onFix={handleFixScenes}
+                fixAvailable={fixAvailable}
+                fixHighlighted={fixHighlighted}
                 disabled={isRendering || generatedSceneCount === 0}
                 busy={quickTweakBusy}
                 notice={quickTweakNotice}
@@ -2893,6 +3124,9 @@ export default function App() {
         <EditorTimeline
           scenes={timelineScenes}
           selectedSceneId={selectedSceneId}
+          selectedScenes={selectedScenes}
+          multiSelect={multiSelectScenes}
+          onToggleMultiSelect={() => setMultiSelectScenes((value) => !value)}
           onSelectScene={handleSelectTimelineScene}
           fallbackScenes={fallbackScenes}
           voiceoverEnabled={voiceConfig.enabled}

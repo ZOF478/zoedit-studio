@@ -216,7 +216,11 @@ export interface ProjectState {
   voiceModelId: string;
   voiceStability: number;
   voiceSimilarityBoost: number;
+  voiceStyle?: number;
+  voiceSpeakerBoost?: boolean;
+  voiceSpeed?: number;
   voiceoverEnabled: boolean;
+  cleanBrollMode?: boolean;
   visualStyle: VisualStyle;
   aspectRatio: AspectRatio;
   fps: FpsOption;
@@ -237,7 +241,38 @@ export interface ProjectState {
   sfxMode: SfxMode;
   backgroundPreset: BackgroundPresetId;
   selectedSceneId?: string;
+  fallbackScenes?: number[];
   updatedAt: number;
+}
+
+export interface RenderProjectSnapshot {
+  version?: number;
+  createdAt?: number;
+  jobId?: string;
+  title?: string;
+  masterPrompt?: string;
+  voiceoverScript?: string;
+  targetDuration?: string;
+  fps?: number;
+  aspectRatio?: string;
+  enable25D?: boolean;
+  totalDurationSec?: number;
+  totalFrames?: number;
+  project?: ProjectState | null;
+  scenes?: Array<Record<string, unknown>>;
+  generatedScenes?: Array<{
+    index: number;
+    component: string;
+    file: string;
+    exists?: boolean;
+  }>;
+  generatedSources?: Record<string, string>;
+  rendered?: {
+    file?: string;
+    url?: string;
+    title?: string;
+    sizeBytes?: number | null;
+  };
 }
 
 export interface MediaFileInfo {
@@ -248,6 +283,8 @@ export interface MediaFileInfo {
   url: string;
   title?: string;
   downloadName?: string;
+  hasState?: boolean;
+  stateUrl?: string;
 }
 
 export interface MediaLibraryResponse {

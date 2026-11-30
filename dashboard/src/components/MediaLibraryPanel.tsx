@@ -4,6 +4,7 @@ import {
   ChevronRight,
   Download,
   Film,
+  FolderOpen,
   Loader2,
   Music2,
   RefreshCw,
@@ -11,12 +12,17 @@ import {
   Trash2,
 } from 'lucide-react';
 import { useI18n } from '../i18n';
-import type { MediaFileInfo, MediaLibraryResponse } from '../types/studio';
+import type {
+  MediaFileInfo,
+  MediaLibraryResponse,
+  RenderProjectSnapshot,
+} from '../types/studio';
 
 interface MediaLibraryPanelProps {
   apiBaseUrl: string;
   sessionToken: string;
   refreshKey?: number;
+  onRestoreProject?: (snapshot: RenderProjectSnapshot) => void | Promise<void>;
 }
 
 function formatSize(bytes: number): string {
@@ -35,12 +41,14 @@ export function MediaLibraryPanel({
   apiBaseUrl,
   sessionToken,
   refreshKey = 0,
+  onRestoreProject,
 }: MediaLibraryPanelProps) {
   const { t } = useI18n();
   const [videos, setVideos] = useState<MediaFileInfo[]>([]);
   const [audio, setAudio] = useState<MediaFileInfo[]>([]);
   const [sfx, setSfx] = useState<MediaFileInfo[]>([]);
   const [loading, setLoading] = useState(false);
+  const [restoringFile, setRestoringFile] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<'video' | 'audio' | 'sfx'>('video');
@@ -172,6 +180,50 @@ export function MediaLibraryPanel({
     }
   };
 
+  const restoreProject = async (file: MediaFileInfo) => {
+    setError(null);
+    setNotice(null);
+    setRestoringFile(file.name);
+    try {
+      const res = await fetch(
+        file.stateUrl || `${apiBaseUrl}/media/state/${encodeURIComponent(file.name)}`,
+        { headers },
+      );
+      const data = (await res.json().catch(() => null)) as
+        | { error?: string; snapshot?: RenderProjectSnapshot }
+        | null;
+      if (!res.ok || !data?.snapshot) {
+        throw new Error(
+          data?.error ||
+            t(
+              'لا توجد حالة مشروع محفوظة لهذا الفيديو.',
+              'No saved project state exists for this video.',
+            ),
+        );
+      }
+      if (!onRestoreProject) {
+        throw new Error(
+          t('تعذر استعادة الجلسة في هذا العرض.', 'Could not restore the session in this view.'),
+        );
+      }
+      await onRestoreProject(data.snapshot);
+      setNotice(
+        t(
+          `تم تحميل جلسة ${file.title || file.name} في المحرر بالكامل.`,
+          `Loaded the full ${file.title || file.name} session into the editor.`,
+        ),
+      );
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : t('تعذر استعادة الجلسة.', 'Could not restore the session.'),
+      );
+    } finally {
+      setRestoringFile(null);
+    }
+  };
+
   const renderRows = (files: MediaFileInfo[], kind: 'video' | 'audio' | 'sfx') => {
     if (files.length === 0) {
       return (
@@ -211,6 +263,24 @@ export function MediaLibraryPanel({
                   >
                     {t('معاينة', 'Preview')}
                   </a>
+                  <button
+                    type="button"
+                    onClick={() => void restoreProject(file)}
+                    disabled={!file.hasState || restoringFile === file.name}
+                    title={
+                      file.hasState
+                        ? t('استعادة الجلسة في المحرر', 'Restore this session in the editor')
+                        : t('لا توجد حالة محفوظة لهذا الفيديو', 'No saved state for this video')
+                    }
+                    className="inline-flex items-center gap-1 rounded-md border border-sky-500/30 px-2 py-1 text-[10px] text-sky-200 hover:bg-sky-500/10 disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
+                  >
+                    {restoringFile === file.name ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <FolderOpen className="h-3 w-3" />
+                    )}
+                    {t('تحميل', 'Load')}
+                  </button>
                   <a
                     href={file.url}
                     download={file.downloadName || file.name}

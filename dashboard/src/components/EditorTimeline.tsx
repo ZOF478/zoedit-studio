@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Check, ChevronDown, ChevronUp, Copy, Film, Mic, Terminal, TriangleAlert, Volume2 } from 'lucide-react';
+import { Check, ChevronDown, ChevronUp, Copy, Film, ListChecks, Mic, Terminal, TriangleAlert, Volume2 } from 'lucide-react';
 import { useI18n } from '../i18n';
 import type { RenderLogEntry } from '../types/studio';
 
@@ -14,7 +14,13 @@ export interface TimelineScene {
 interface EditorTimelineProps {
   scenes: TimelineScene[];
   selectedSceneId: string | null;
-  onSelectScene: (scene: TimelineScene) => void;
+  selectedScenes?: number[];
+  multiSelect?: boolean;
+  onToggleMultiSelect?: () => void;
+  onSelectScene: (
+    scene: TimelineScene,
+    options?: { toggle?: boolean },
+  ) => void;
   fallbackScenes?: number[];
   voiceoverEnabled: boolean;
   captionsEnabled: boolean;
@@ -32,6 +38,9 @@ function formatSeconds(value: number): string {
 export function EditorTimeline({
   scenes,
   selectedSceneId,
+  selectedScenes = [],
+  multiSelect = false,
+  onToggleMultiSelect,
   onSelectScene,
   fallbackScenes = [],
   voiceoverEnabled,
@@ -44,6 +53,7 @@ export function EditorTimeline({
   const { t } = useI18n();
   const [logsCopied, setLogsCopied] = useState(false);
   const fallbackSet = new Set(fallbackScenes);
+  const selectedSet = new Set(selectedScenes);
   const total = scenes.reduce((sum, scene) => sum + Math.max(0.1, scene.durationSec), 0);
 
   const handleCopyLogs = async () => {
@@ -154,6 +164,20 @@ export function EditorTimeline({
         <span className="hidden items-center gap-1 rounded border border-sky-400/20 bg-sky-500/8 px-1.5 py-0.5 text-[9px] font-semibold text-sky-200 lg:inline-flex">
           {captionsEnabled ? t('كابشن مفعّل', 'Captions ON') : t('كابشن مغلق', 'Captions OFF')}
         </span>
+        <button
+          type="button"
+          onClick={onToggleMultiSelect}
+          disabled={!onToggleMultiSelect}
+          aria-pressed={multiSelect}
+          className={`inline-flex h-6 shrink-0 items-center gap-1 rounded-md border px-2 text-[9px] font-bold transition-colors disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer ${
+            multiSelect
+              ? 'border-fuchsia-400/50 bg-fuchsia-500/20 text-fuchsia-100'
+              : 'border-white/10 bg-[#0E121A] text-slate-300 hover:border-fuchsia-400/40'
+          }`}
+        >
+          <ListChecks className="h-3 w-3" />
+          {multiSelect ? t('تحديد متعدد مفعّل', 'Multi-Select ON') : t('تحديد متعدد', 'Multi-Select')}
+        </button>
         <div className="min-w-0 flex-1" />
         <span className="hidden min-w-0 truncate text-[10px] text-slate-400 xl:inline">
           {selectedScene ? `${selectedScene.index}. ${selectedScene.title}` : t('لا توجد مشاهد بعد', 'No scenes yet')}
@@ -188,22 +212,30 @@ export function EditorTimeline({
           ) : (
             scenes.map((scene) => {
               const active = selectedScene?.id === scene.id;
+              const isSelected = selectedSet.has(scene.index);
               const isFallback = fallbackSet.has(scene.index);
               const basis = Math.max(8, (Math.max(0.1, scene.durationSec) / safeTotal) * 100);
               return (
                 <button
                   key={scene.id}
                   type="button"
-                  onClick={() => onSelectScene(scene)}
-                  aria-pressed={active}
+                  onClick={(event) =>
+                    onSelectScene(scene, {
+                      toggle:
+                        event.ctrlKey ||
+                        event.metaKey ||
+                        multiSelect,
+                    })
+                  }
+                  aria-pressed={isSelected || active}
                   title={`${scene.index}. ${scene.title} · ${formatSeconds(scene.durationSec)}${
                     isFallback
                       ? t(' · تنبيه: قالب احتياطي', ' · Warning: fallback template')
                       : ''
                   }`}
                   style={{ flexBasis: `${basis}%` }}
-                  className={`group relative flex h-full min-w-[64px] flex-col justify-between overflow-hidden rounded-lg border px-1.5 py-1 text-start transition-colors cursor-pointer ${
-                    active
+                  className={`group relative flex h-full min-w-[120px] shrink-0 flex-col justify-between overflow-hidden rounded-lg border px-1.5 py-1 text-start transition-colors cursor-pointer ${
+                    isSelected || active
                       ? 'border-sky-400/70 bg-sky-500/20 shadow-[0_0_22px_-10px_rgba(56,189,248,0.9)]'
                       : isFallback
                         ? 'border-amber-400/40 bg-[#1A1710] hover:border-amber-300/60 hover:bg-[#221C12]'
@@ -211,13 +243,13 @@ export function EditorTimeline({
                   }`}
                 >
                   <span className="flex min-w-0 items-center gap-1">
-                    <span className={`font-mono text-[8px] font-black tabular-nums ${active ? 'text-sky-200' : 'text-slate-500'}`}>
+                    <span className={`font-mono text-[8px] font-black tabular-nums ${isSelected || active ? 'text-sky-200' : 'text-slate-500'}`}>
                       {String(scene.index).padStart(2, '0')}
                     </span>
                     <span className="min-w-0 truncate text-[9px] font-semibold text-slate-200">{scene.title}</span>
                   </span>
                   <span className="flex items-center justify-between gap-1">
-                    <span className={`font-mono text-[8px] tabular-nums ${active ? 'text-sky-100' : 'text-slate-400'}`} dir="ltr">
+                    <span className={`font-mono text-[8px] tabular-nums ${isSelected || active ? 'text-sky-100' : 'text-slate-400'}`} dir="ltr">
                       {formatSeconds(scene.durationSec)}
                     </span>
                     {scene.hasAudio ? <Mic className="h-2.5 w-2.5 shrink-0 text-emerald-300" /> : null}
@@ -230,7 +262,7 @@ export function EditorTimeline({
                       <TriangleAlert className="h-2.5 w-2.5" strokeWidth={3} />
                     </span>
                   ) : null}
-                  <span className={`absolute inset-x-0 bottom-0 h-0.5 ${active ? 'bg-sky-400' : isFallback ? 'bg-amber-400/70 group-hover:bg-amber-300' : 'bg-sky-500/30 group-hover:bg-sky-400/60'}`} />
+                  <span className={`absolute inset-x-0 bottom-0 h-0.5 ${isSelected || active ? 'bg-sky-400' : isFallback ? 'bg-amber-400/70 group-hover:bg-amber-300' : 'bg-sky-500/30 group-hover:bg-sky-400/60'}`} />
                 </button>
               );
             })

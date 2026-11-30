@@ -51,8 +51,11 @@ import {
 } from './generation/sfxRules';
 import {
   CHARACTER_POLICY_PROMPT,
+  GROUNDED_MOTION_PROMPT,
   HIGH_CRAFT_2D_MOTION_PROMPT,
   ICONS_AND_CHARACTERS_PROMPT,
+  MINIMAL_EXPRESSION_PROMPT,
+  SMART_STICKMAN_ACTING_PROMPT,
   STICKMAN_RIG_PROMPT,
   buildCreativeDirectionPrompt,
   sceneArtDirection,
@@ -427,6 +430,8 @@ interface RenderJob {
   masterPrompt?: string;
   tweakInstruction?: string;
   tweakTargetSceneIndex?: number;
+  tweakTargetSceneIndexes?: number[];
+  fixMode?: boolean;
   targetDuration?: ExportTargetDuration;
   fallbackUsed?: boolean;
   fallbackReason?: string;
@@ -3426,6 +3431,8 @@ type MediaFileInfo = {
   url: string;
   title?: string;
   downloadName?: string;
+  hasState?: boolean;
+  stateUrl?: string;
 };
 
 let remotionStudioProcess: ChildProcess | null = null;
@@ -3628,6 +3635,10 @@ function registerMediaTitle(fileName: string | undefined, title: string, jobId?:
   }
 }
 
+function projectSnapshotFileName(videoFileName: string): string {
+  return `${videoFileName.replace(/\.(mp4|webm|mov|m4v)$/i, '')}.state.json`;
+}
+
 function listMediaFiles(dir: string, type: MediaFileInfo['type'], urlPrefix: string): MediaFileInfo[] {
   const titles = type === 'video' ? readMediaTitleMap() : {};
   try {
@@ -3642,6 +3653,9 @@ function listMediaFiles(dir: string, type: MediaFileInfo['type'], urlPrefix: str
         const filePath = path.join(dir, entry.name);
         const stat = fs.statSync(filePath);
         const meta = titles[entry.name];
+        const hasState =
+          type === 'video' &&
+          fs.existsSync(path.join(dir, projectSnapshotFileName(entry.name)));
         return {
           name: entry.name,
           type,
@@ -3650,6 +3664,12 @@ function listMediaFiles(dir: string, type: MediaFileInfo['type'], urlPrefix: str
           url: `${urlPrefix}/${encodeURIComponent(entry.name)}`,
           ...(meta
             ? { title: meta.title, downloadName: meta.downloadName }
+            : {}),
+          ...(hasState
+            ? {
+                hasState: true,
+                stateUrl: `/api/media/state/${encodeURIComponent(entry.name)}`,
+              }
             : {}),
         };
       })
@@ -6563,11 +6583,27 @@ function restoreGeneratedSceneFilesExcept(
   syncGeneratedRegistry();
 }
 
-function validateTweakSceneSources(job: RenderJob, onlyIndex?: number): string[] {
+function resolveTweakTargetIndexes(job: RenderJob): number[] {
+  const raw = Array.isArray(job.tweakTargetSceneIndexes)
+    ? job.tweakTargetSceneIndexes
+    : typeof job.tweakTargetSceneIndex === 'number'
+      ? [job.tweakTargetSceneIndex]
+      : [];
+  const unique = new Set<number>();
+  for (const value of raw) {
+    const index = Math.floor(Number(value));
+    if (Number.isInteger(index) && index >= 0 && index < job.scenes.length) {
+      unique.add(index);
+    }
+  }
+  return Array.from(unique).sort((left, right) => left - right);
+}
+
+function validateTweakSceneSources(job: RenderJob, onlyIndexes?: number[]): string[] {
   const errors: string[] = [];
   const indexes =
-    onlyIndex !== undefined && Number.isInteger(onlyIndex) && onlyIndex >= 0
-      ? [onlyIndex]
+    Array.isArray(onlyIndexes) && onlyIndexes.length > 0
+      ? onlyIndexes
       : job.scenes.map((_scene, index) => index);
   for (const index of indexes) {
     if (index < 0 || index >= job.scenes.length) continue;
@@ -6631,6 +6667,9 @@ function generatedTypeScriptErrors(output: string): string {
   return output
     .split(/\r?\n/)
     .filter((line) => /src[\\/]generated[\\/]/.test(line))
+    // TS6133 is an unused-local/import warning. It never breaks rendering and
+    // must not force a scene back to a fallback template.
+    .filter((line) => !/error TS6133\b/.test(line))
     .slice(0, 40)
     .join('\n');
 }
@@ -6693,13 +6732,18 @@ async function requestCustomSceneCode(options: {
     buildSceneImportRule(),
     buildInstalledLibrariesPrompt(),
     HIGH_CRAFT_2D_MOTION_PROMPT,
+    SMART_STICKMAN_ACTING_PROMPT,
+    MINIMAL_EXPRESSION_PROMPT,
+    GROUNDED_MOTION_PROMPT,
+    CHARACTER_POLICY_PROMPT,
+    buildNonOverlapRules(36),
     ...(localMapPrompt ? [localMapPrompt, ''] : []),
     'The file must export exactly one named component: ' + componentName + '.',
     'Use this exact Props shape:',
     'type Props = { primaryColor: string; primaryOnColor: string; accentColor: string; accentOnColor: string; accentOnSurfaceColor: string; secondaryColor: string; secondaryOnColor: string; surfaceColor: string; surfaceOnColor: string; surfaceAltColor: string; surfaceAltOnColor: string; surfaceBorderColor: string; bgColor: string; textColor: string; mutedColor: string; characterBody: string; characterFace: string; characterAccent: string; characterShadow: string; isRtl: boolean; language: string; title?: string; text?: string; keywords?: string[]; data?: Record<string, unknown>; durationInFrames: number; showCharacter?: boolean; };',
     'Animate continuously across the entire durationInFrames with useCurrentFrame(), useVideoConfig(), spring(), and interpolate(). Never leave a static frame.',
     'The composition owns the voiceover and SFX. Never render or import any SFX component.',
-    'Use the dynamically discovered installed libraries above for icons, maps, charts, shapes, animation, typography, and data, and the internal StickmanRig for human action or workout. Draw only capabilities that no installed library covers.',
+    'Use the dynamically discovered installed libraries above for icons, maps, charts, shapes, animation, typography, and data. Use the internal StickmanRig for standard human action; a clean inline SVG stickman is allowed only for precise emotional micro-acting. Draw only capabilities that no installed library covers.',
     ...(options.masterPrompt
       ? [
           '',
@@ -7454,53 +7498,116 @@ function buildExportScenes(options: {
   });
 }
 
+function buildProjectStateFromJob(job: RenderJob): ProjectStatePayload | null {
+  return normalizeProjectState({
+    topic: job.masterPrompt || job.scenes.map((scene) => scene.narration).join(' '),
+    scenes: job.scenes,
+    userAssets: job.userAssets,
+    aiProvider: studioSettings.aiProvider,
+    aiModel: studioSettings.aiModel,
+    voiceProvider: job.voiceProvider,
+    voiceId: job.voiceId,
+    voiceModelId: job.modelId,
+    voiceStability: job.voiceStability,
+    voiceSimilarityBoost: job.voiceSimilarityBoost,
+    voiceStyle: job.voiceStyle,
+    voiceSpeakerBoost: job.voiceSpeakerBoost,
+    voiceSpeed: job.voiceSpeed,
+    voiceoverEnabled: job.voiceoverEnabled,
+    cleanBrollMode: job.cleanBrollMode,
+    visualStyle: job.visualStyle,
+    aspectRatio: job.aspectRatio,
+    fps: job.fps,
+    scriptLanguage: job.scriptLanguage,
+    scriptDepth: job.scriptDepth,
+    creativeCodeMode: 'creative',
+    scriptPacing: job.scriptPacing,
+    captionAnimationStyle: job.captionAnimationStyle,
+    captionColors: job.captionColors,
+    captionBottomOffset: job.captionBottomOffset,
+    captionSize: job.captionSize,
+    wordsPerScreen: job.wordsPerScreen,
+    captionsEnabled: job.captionsEnabled,
+    respectSafeZone: job.respectSafeZone,
+    brandKit: job.brandKit,
+    sfxEnabled: job.sfxEnabled,
+    sfxVolume: job.sfxVolume,
+    sfxMode: job.sfxMode,
+    backgroundPreset: job.backgroundPreset,
+    selectedSceneId: job.scenes[0]?.id,
+    fallbackScenes: normalizeFallbackSceneNumbers(
+      job.fallbackScenes,
+      job.scenes.length,
+    ),
+    updatedAt: Date.now(),
+  });
+}
+
 function syncExportProject(job: RenderJob): void {
   try {
-    const project = normalizeProjectState({
-      topic: job.masterPrompt || job.scenes.map((scene) => scene.narration).join(' '),
-      scenes: job.scenes,
-      userAssets: job.userAssets,
-      aiProvider: studioSettings.aiProvider,
-      aiModel: studioSettings.aiModel,
-      voiceProvider: job.voiceProvider,
-      voiceId: job.voiceId,
-      voiceModelId: job.modelId,
-      voiceStability: job.voiceStability,
-      voiceSimilarityBoost: job.voiceSimilarityBoost,
-      voiceStyle: job.voiceStyle,
-      voiceSpeakerBoost: job.voiceSpeakerBoost,
-      voiceSpeed: job.voiceSpeed,
-      voiceoverEnabled: job.voiceoverEnabled,
-      cleanBrollMode: job.cleanBrollMode,
-      visualStyle: job.visualStyle,
-      aspectRatio: job.aspectRatio,
-      fps: job.fps,
-      scriptLanguage: job.scriptLanguage,
-      scriptDepth: job.scriptDepth,
-      creativeCodeMode: 'creative',
-      scriptPacing: job.scriptPacing,
-      captionAnimationStyle: job.captionAnimationStyle,
-      captionColors: job.captionColors,
-      captionBottomOffset: job.captionBottomOffset,
-      captionSize: job.captionSize,
-      wordsPerScreen: job.wordsPerScreen,
-      captionsEnabled: job.captionsEnabled,
-      respectSafeZone: job.respectSafeZone,
-      brandKit: job.brandKit,
-      sfxEnabled: job.sfxEnabled,
-      sfxVolume: job.sfxVolume,
-      sfxMode: job.sfxMode,
-      backgroundPreset: job.backgroundPreset,
-      selectedSceneId: job.scenes[0]?.id,
-      fallbackScenes: normalizeFallbackSceneNumbers(
-        job.fallbackScenes,
-        job.scenes.length,
-      ),
-      updatedAt: Date.now(),
-    });
+    const project = buildProjectStateFromJob(job);
     if (project) saveProjectState(project);
   } catch {
     // Project persistence must never interrupt an export.
+  }
+}
+
+function saveRenderProjectSnapshot(job: RenderJob): void {
+  if (!job.outputFile) return;
+  try {
+    const videoFile = path.basename(job.outputFile);
+    const project = buildProjectStateFromJob(job) || readProjectState();
+    const totalDurationSec = job.scenes.reduce(
+      (total, scene) => total + scene.durationSec,
+      0,
+    );
+    const generatedNames = expectedGeneratedNamesForJob(job);
+    const generatedSources: Record<string, string> = {};
+    for (const name of generatedNames) {
+      const source = readGeneratedComponentSource(name);
+      if (source) generatedSources[name] = source;
+    }
+    const snapshot = {
+      version: 1,
+      createdAt: Date.now(),
+      jobId: job.id,
+      title: job.title || deriveVideoTitle(job, job.masterPrompt || ''),
+      masterPrompt: job.masterPrompt || project?.topic || '',
+      voiceoverScript: job.scenes
+        .map((scene) => scene.narration)
+        .filter((line) => Boolean(line && line.trim()))
+        .join('\n\n'),
+      targetDuration: job.targetDuration ?? 'auto',
+      fps: job.fps,
+      aspectRatio: job.aspectRatio,
+      enable25D: job.enable25D,
+      totalDurationSec,
+      totalFrames: job.scenes.reduce(
+        (total, scene) => total + sceneDurationInFrames(scene, job.fps),
+        0,
+      ),
+      project,
+      scenes: job.scenes.map((scene, index) => ({
+        index: index + 1,
+        ...scene,
+      })),
+      generatedScenes: generatedNames.map((component, index) => ({
+        index: index + 1,
+        component,
+        file: `src/generated/${component}.tsx`,
+        exists: fs.existsSync(path.join(GENERATED_DIR, `${component}.tsx`)),
+      })),
+      generatedSources,
+      rendered: {
+        file: videoFile,
+        url: `/api/media/video/${encodeURIComponent(videoFile)}`,
+        title: job.title || undefined,
+        sizeBytes: job.outputSize ?? null,
+      },
+    };
+    writeJsonFile(path.join(OUT_DIR, projectSnapshotFileName(videoFile)), snapshot);
+  } catch (error) {
+    console.warn('[media] failed to save project snapshot for render', error);
   }
 }
 
@@ -8521,10 +8628,11 @@ function buildOpenCodeScenePrompt(job: RenderJob): string {
         `durationSeconds: ${scene.durationSec.toFixed(2)}`,
         `contentFrames: ${frames}`,
         `renderedDurationInFrames: ${renderedFrames}`,
+        `actingCue: infer emotion, intent, and action from this narration before choosing any pose or gesture`,
         `character: ${
           characterMomentIndices.has(index)
-            ? 'inline SVG figure allowed ONLY if a human gesture clearly strengthens the hook or CTA'
-            : 'NONE — pure kinetic motion graphics only, do not render a character'
+            ? 'context-aware stickman allowed when a human gesture strengthens the beat; infer posture, weight shift, head tilt, and hand gesture from the narration'
+            : 'optional — add a minimalist stickman only if the narration expresses a clear emotion, intent, or action that body language clarifies; otherwise pure kinetic motion graphics'
         }`,
       ].join(' | ');
     })
@@ -8633,6 +8741,12 @@ function buildOpenCodeScenePrompt(job: RenderJob): string {
     HIGH_CRAFT_2D_MOTION_PROMPT,
     '',
     STICKMAN_RIG_PROMPT,
+    '',
+    SMART_STICKMAN_ACTING_PROMPT,
+    '',
+    MINIMAL_EXPRESSION_PROMPT,
+    '',
+    GROUNDED_MOTION_PROMPT,
     '',
     buildSfxLibraryPrompt(job.fps),
     '',
@@ -8758,8 +8872,8 @@ function buildOpenCodeScenePrompt(job: RenderJob): string {
     '',
     '## HARD DESIGN RULES',
     '- Use free-form React/Remotion JSX and animated inline <svg> scenes and props. Do not use fixed card templates.',
-    '- Inline SVG characters: keep the head smooth and clean, with NO detailed anatomical face (no nose, mouth, or ears). Express emotion through descriptive poses, head tilt, limb motion, inline SVG props, and visual cues. Never draw complex or realistic faces.',
-    '- Keep any human figure minimalist and featureless; express identity through context and motion, not anatomical detail.',
+    '- Inline SVG characters: keep the head smooth and clean with NO realistic nose, ears, detailed eyes, or teeth. Ultra-simple expressive vector strokes (a brow line, a small mouth arc, a minimal mouth pulse during speech) are allowed when the emotion or action needs them. Never draw complex or realistic faces.',
+    '- Keep any human figure minimalist and iconic; express identity and emotion through context, posture, gesture, and minimal facial cues, not anatomical detail.',
     '- Build custom topic metaphors and story-driven props that match the master prompt. Avoid repetitive text cards.',
     '- DO NOT use progress-bar, checklist, or generic KPI-card layouts as a fallback scene. A progress bar is allowed only when it represents a genuinely quantitative value from the master prompt. Every scene needs a topic-specific metaphor, diagram, data sculpture, product stage, or editorial composition.',
     `- Scene art-direction amplifier: ${sceneArtDirection(0)}, ${sceneArtDirection(1)}, ${sceneArtDirection(2)} — rotate deliberately so no two consecutive scenes share a skeleton.`,
@@ -8807,35 +8921,48 @@ function buildOpenCodeTweakPrompt(job: RenderJob, instruction: string): string {
     moodText: instruction,
   });
   const expectedNames = expectedGeneratedNamesForJob(job);
-  const targetSceneIndex =
-    typeof job.tweakTargetSceneIndex === 'number' &&
-    Number.isInteger(job.tweakTargetSceneIndex) &&
-    job.tweakTargetSceneIndex >= 0 &&
-    job.tweakTargetSceneIndex < job.scenes.length
-      ? job.tweakTargetSceneIndex
-      : null;
-  const targetScene = targetSceneIndex === null ? null : job.scenes[targetSceneIndex];
-  const targetSceneName = targetSceneIndex === null ? null : expectedNames[targetSceneIndex];
-  const sceneFiles = (targetScene && targetSceneName
-    ? [targetScene]
-    : job.scenes
-  ).map((scene, offset) => {
-    const sourceIndex =
-      targetScene && targetSceneName ? (targetSceneIndex as number) : offset;
+  const targetIndexes = resolveTweakTargetIndexes(job);
+  const sceneFiles = (targetIndexes.length > 0
+    ? targetIndexes.map((index) => ({ scene: job.scenes[index], index }))
+    : job.scenes.map((scene, index) => ({ scene, index }))
+  ).map(({ scene, index }) => {
     const name =
-      expectedNames[sourceIndex] ||
+      expectedNames[index] ||
       (scene.generatedComponent && isValidGeneratedComponentName(scene.generatedComponent)
         ? scene.generatedComponent
-        : `Scene${sourceIndex + 1}`);
-    return `- src/generated/${name}.tsx — ${job.cleanBrollMode ? 'concept (internal, never render as header)' : 'title'}: ${scene.title}`;
+        : `Scene${index + 1}`);
+    const keyPhrases = (scene.visualKeywords?.length
+      ? scene.visualKeywords
+      : [scene.visualLabel]
+    )
+      .filter(Boolean)
+      .join(' | ');
+    return `- src/generated/${name}.tsx — ${job.cleanBrollMode ? 'concept (internal, never render as header)' : 'title'}: ${scene.title} | narration: ${scene.narration} | keyPhrases: ${keyPhrases} | durationSeconds: ${scene.durationSec.toFixed(2)}`;
   });
+  const targetNames = targetIndexes.map((index) => expectedNames[index]);
   const targetedRules =
-    targetScene && targetSceneName
+    targetIndexes.length > 0
       ? [
-          `- TARGETED TWEAK: edit ONLY src/generated/${targetSceneName}.tsx (Scene ${targetSceneIndex! + 1}). Do not edit, rewrite, create, delete, or rename any other scene file.`,
+          `- ISOLATED PATCH: edit ONLY these targeted scene file(s): ${targetNames
+            .map((name) => `src/generated/${name}.tsx`)
+            .join(', ')}.`,
+          '- Do NOT edit, rewrite, create, delete, or rename any other scene file.',
+          '- Do NOT touch src/generated/index.ts, src/components/*, src/data.json, src/config.ts, or any shared core file.',
           '- Reuse the existing voiceover, scene timings, narration, and every other cached segment exactly as they are.',
         ]
-      : [];
+      : [
+          '- Edit only the existing scene files listed below. Do NOT create, delete, or rename files.',
+          '- Do NOT touch src/components/*, src/data.json, src/config.ts, or any shared core file.',
+        ];
+  const fixModeSection = job.fixMode
+    ? [
+        '## FIX MODE — CLEAN REGENERATION OF TARGETED SCENES',
+        '- Regenerate each targeted scene cleanly from its exact voiceover segment text, title, keyPhrases, and duration listed above instead of patching fragments.',
+        '- Replace the entire contents of each targeted file with a coherent, self-contained scene that follows the smart stickman acting, minimalist expression, grounded motion, and strict spatial separation rules below.',
+        '- Ignore TypeScript TS6133 unused-local/unused-import warnings. Remove genuinely unused imports/variables where practical, but never fail or abandon the fix because of TS6133.',
+        '- Keep every non-targeted scene file, src/generated/index.ts, shared components, audio, and timing byte-for-byte untouched.',
+      ]
+    : [];
   const { width, height } = aspectDimensions(job.aspectRatio);
   const allowedTweakImports = `${buildSceneImportRule()} Prefer "../components/StickmanRig" for human action. Declare the Props type inline; never import a shared type or SFX component.`;
   const tweakHardConstraints = [
@@ -8847,7 +8974,9 @@ function buildOpenCodeTweakPrompt(job: RenderJob, instruction: string): string {
 
   return [
     'You are the surgical Remotion scene editor for Zoedit Studio.',
-    'Apply a quick visual/motion tweak to the EXISTING generated scene files below. This is not a full regeneration.',
+    job.fixMode
+      ? 'Repair and cleanly regenerate ONLY the targeted generated scene files below. Never touch the rest of the project.'
+      : 'Apply a quick visual/motion tweak to the EXISTING generated scene files below. This is not a full regeneration.',
     '',
     STRICT_EFFICIENCY_RULE,
     '',
@@ -8860,6 +8989,7 @@ function buildOpenCodeTweakPrompt(job: RenderJob, instruction: string): string {
     '',
     ...targetedRules,
     '',
+    ...(fixModeSection.length > 0 ? [...fixModeSection, ''] : []),
     '## FILES TO EDIT IN PLACE',
     ...sceneFiles,
     '',
@@ -8877,6 +9007,12 @@ function buildOpenCodeTweakPrompt(job: RenderJob, instruction: string): string {
     buildInstalledLibrariesPrompt(),
     '',
     HIGH_CRAFT_2D_MOTION_PROMPT,
+    '',
+    SMART_STICKMAN_ACTING_PROMPT,
+    '',
+    MINIMAL_EXPRESSION_PROMPT,
+    '',
+    GROUNDED_MOTION_PROMPT,
     '',
     ...(localMapPrompt ? [localMapPrompt, ''] : []),
     buildSfxLibraryPrompt(job.fps),
@@ -8902,8 +9038,8 @@ function buildOpenCodeTweakPrompt(job: RenderJob, instruction: string): string {
     '- Never stamp one boilerplate skeleton across scenes: keep each scene\'s focal placement and composition architecture distinct and custom-directed (full-bleed type, split-screen, centered camera motion, icon beat, data-first chart, or clean B-Roll).',
     `- Preserve the caption direction exactly: style ${captionStyleDisplayName(job.captionAnimationStyle)}; pill ${job.captionColors.background}; base text ${job.captionColors.text}; active highlight ${job.captionColors.highlight}. Never hardcode different caption colors.`,
     '- Keep the multi-beat choreography: staggered spring entrances delayed by `index * 12` frames and continuous idle motion. The composition owns all SFX; never import or render an SFX component.',
-    '- If a character is present, keep the StickmanRig wrapper inside a dedicated column/corner pinned with `left: 60` or `right: 60`; never let it overlap a text pill, badge, card, or caption.',
-    '- Use the dynamically discovered icon/map/chart/shape libraries above and StickmanRig for human action; never hand-draw a capability that an installed library provides.',
+    '- If a character is present, reserve a dedicated character zone (a fixed column or corner pinned with `left: 60` or `right: 60`) and keep typography/cards in a separate zone with dark translucent backing. Never place the stickman behind or on top of main text, a text pill, badge, card, or caption.',
+    '- Use the dynamically discovered icon/map/chart/shape libraries above and StickmanRig for standard human action; a clean inline SVG stickman is allowed only for precise emotional micro-acting that the rig cannot express.',
     ...cleanBrollPromptSection(job.cleanBrollMode),
     ...resolved.promptLines,
     '- Build depth with CSS transforms (translateZ/scale/opacity/blur) on plain divs instead of 2.5D helper components.',
@@ -9459,6 +9595,63 @@ async function startServer() {
     res.sendFile(filePath);
   });
 
+  app.get('/api/media/state/:file', (req: Request, res: Response) => {
+    const name = safeMediaName(req.params.file);
+    if (!name || !/\.(mp4|webm|mov|m4v)$/i.test(name)) {
+      res.status(400).json({ error: 'اسم ملف الفيديو غير صالح.' });
+      return;
+    }
+    const stateName = projectSnapshotFileName(name);
+    const statePath = path.resolve(OUT_DIR, stateName);
+    if (!isPathInside(OUT_DIR, statePath)) {
+      res.status(400).json({ error: 'مسار ملف الحالة غير صالح.' });
+      return;
+    }
+    const snapshot = readJsonFileSafe(statePath);
+    if (!snapshot || typeof snapshot !== 'object') {
+      res.status(404).json({ error: 'لا توجد حالة مشروع محفوظة لهذا الفيديو.' });
+      return;
+    }
+    const record = snapshot as Record<string, unknown>;
+    const project = normalizeProjectState(record.project);
+    if (project) {
+      try {
+        saveProjectState(project);
+      } catch {
+        // Loading can still proceed from the snapshot even if mirroring fails.
+      }
+    }
+    const generatedSources =
+      record.generatedSources && typeof record.generatedSources === 'object'
+        ? (record.generatedSources as Record<string, unknown>)
+        : {};
+    let restoredComponents = 0;
+    for (const [componentName, source] of Object.entries(generatedSources)) {
+      if (!isValidGeneratedComponentName(componentName) || typeof source !== 'string') {
+        continue;
+      }
+      try {
+        fs.mkdirSync(GENERATED_DIR, { recursive: true });
+        fs.writeFileSync(
+          path.join(GENERATED_DIR, `${componentName}.tsx`),
+          source,
+          'utf8',
+        );
+        restoredComponents += 1;
+      } catch {
+        // Best-effort generated scene restoration.
+      }
+    }
+    if (restoredComponents > 0) syncGeneratedRegistry();
+    res.json({
+      restoredComponents,
+      ok: true,
+      stateFile: stateName,
+      project,
+      snapshot,
+    });
+  });
+
   const handleDeleteMedia = (req: Request, res: Response) => {
     const body = (req.body || {}) as {
       type?: unknown;
@@ -9531,6 +9724,12 @@ async function startServer() {
     try {
       fs.unlinkSync(filePath);
       if (type === 'video') {
+        try {
+          const statePath = path.join(OUT_DIR, projectSnapshotFileName(name));
+          if (fs.existsSync(statePath)) fs.unlinkSync(statePath);
+        } catch {
+          // State cleanup is best effort.
+        }
         const titles = readMediaTitleMap();
         if (titles[name]) {
           delete titles[name];
@@ -12244,6 +12443,9 @@ async function startServer() {
       tweakInstruction?: unknown;
       targetSceneId?: unknown;
       targetSceneIndex?: unknown;
+      targetSceneIds?: unknown;
+      targetSceneIndexes?: unknown;
+      fixMode?: unknown;
       voiceoverScript?: unknown;
       userAssets?: unknown;
       uiLanguage?: unknown;
@@ -12414,24 +12616,45 @@ async function startServer() {
               : undefined,
           });
 
-    let tweakTargetSceneIndex: number | undefined;
+    const fixMode = body.fixMode === true && Boolean(tweakInstruction);
+    let tweakTargetSceneIndexes: number[] = [];
     if (tweakInstruction) {
-      const requestedTargetSceneId =
-        typeof body.targetSceneId === 'string' ? body.targetSceneId.trim() : '';
-      if (requestedTargetSceneId) {
-        const byId = scenes.findIndex((scene) => scene.id === requestedTargetSceneId);
-        if (byId >= 0) tweakTargetSceneIndex = byId;
+      const requestedTargetSceneIds = [
+        ...(Array.isArray(body.targetSceneIds) ? body.targetSceneIds : []),
+        ...(typeof body.targetSceneId === 'string' ? [body.targetSceneId] : []),
+      ]
+        .filter((value): value is string => typeof value === 'string' && Boolean(value.trim()))
+        .map((value) => value.trim());
+      for (const requestedId of requestedTargetSceneIds) {
+        const byId = scenes.findIndex((scene) => scene.id === requestedId);
+        if (byId >= 0) tweakTargetSceneIndexes.push(byId);
       }
-      const requestedTargetSceneIndex = Math.floor(Number(body.targetSceneIndex));
-      if (
-        tweakTargetSceneIndex === undefined &&
-        Number.isInteger(requestedTargetSceneIndex) &&
-        requestedTargetSceneIndex >= 1 &&
-        requestedTargetSceneIndex <= scenes.length
-      ) {
-        tweakTargetSceneIndex = requestedTargetSceneIndex - 1;
+      const requestedTargetSceneIndexes = [
+        ...(Array.isArray(body.targetSceneIndexes) ? body.targetSceneIndexes : []),
+        ...(body.targetSceneIndex !== undefined ? [body.targetSceneIndex] : []),
+      ];
+      for (const raw of requestedTargetSceneIndexes) {
+        const requestedIndex = Math.floor(Number(raw));
+        if (
+          Number.isInteger(requestedIndex) &&
+          requestedIndex >= 1 &&
+          requestedIndex <= scenes.length
+        ) {
+          tweakTargetSceneIndexes.push(requestedIndex - 1);
+        }
       }
+      if (fixMode && tweakTargetSceneIndexes.length === 0) {
+        const fallbackNumbers = normalizeFallbackSceneNumbers(
+          project?.fallbackScenes,
+          scenes.length,
+        );
+        tweakTargetSceneIndexes = fallbackNumbers.map((sceneNumber) => sceneNumber - 1);
+      }
+      tweakTargetSceneIndexes = Array.from(new Set(tweakTargetSceneIndexes)).sort(
+        (left, right) => left - right,
+      );
     }
+    const tweakTargetSceneIndex = tweakTargetSceneIndexes[0];
     const initialFallbackScenes = tweakInstruction
       ? normalizeFallbackSceneNumbers(project?.fallbackScenes, scenes.length)
       : [];
@@ -12516,6 +12739,9 @@ async function startServer() {
       masterPrompt: prompt || project?.topic || '',
       tweakInstruction: tweakInstruction || undefined,
       tweakTargetSceneIndex,
+      tweakTargetSceneIndexes:
+        tweakTargetSceneIndexes.length > 0 ? tweakTargetSceneIndexes : undefined,
+      fixMode,
       targetDuration,
       fallbackScenes: initialFallbackScenes,
       status: 'queued',
@@ -12961,19 +13187,19 @@ async function startServer() {
         }
 
         if (job.tweakInstruction) {
-          if (job.tweakTargetSceneIndex !== undefined && generatedSnapshot) {
-            const targetName =
-              expectedGeneratedNamesForJob(job)[job.tweakTargetSceneIndex];
-            if (targetName) {
-              restoreGeneratedSceneFilesExcept(
-                generatedSnapshot,
-                new Set([targetName]),
-              );
-            }
+          const targetIndexes = resolveTweakTargetIndexes(job);
+          if (targetIndexes.length > 0 && generatedSnapshot) {
+            const targetNames = targetIndexes
+              .map((index) => expectedGeneratedNamesForJob(job)[index])
+              .filter((name): name is string => Boolean(name));
+            restoreGeneratedSceneFilesExcept(
+              generatedSnapshot,
+              new Set(targetNames),
+            );
           }
           const sourceErrors = validateTweakSceneSources(
             job,
-            job.tweakTargetSceneIndex,
+            targetIndexes.length > 0 ? targetIndexes : undefined,
           );
           if (sourceErrors.length > 0) {
             restoreGeneratedSceneFiles(generatedSnapshot!);
@@ -12995,28 +13221,32 @@ async function startServer() {
             );
           }
           attachGeneratedComponents(job, true);
-          if (job.tweakTargetSceneIndex !== undefined) {
-            const targetSceneNumber = job.tweakTargetSceneIndex + 1;
+          if (targetIndexes.length > 0) {
+            const targetSceneNumbers = targetIndexes.map((index) => index + 1);
+            const targetSet = new Set(targetSceneNumbers);
             const previousFallbacks = normalizeFallbackSceneNumbers(
               job.fallbackScenes,
               job.scenes.length,
             );
-            if (previousFallbacks.includes(targetSceneNumber)) {
-              job.fallbackScenes = previousFallbacks.filter(
-                (sceneNumber) => sceneNumber !== targetSceneNumber,
-              );
+            const remainingFallbacks = previousFallbacks.filter(
+              (sceneNumber) => !targetSet.has(sceneNumber),
+            );
+            if (remainingFallbacks.length !== previousFallbacks.length) {
+              job.fallbackScenes = remainingFallbacks;
               sendEvent('fallback', {
                 used: job.fallbackScenes.length > 0,
                 reason: job.fallbackScenes.length > 0 ? job.fallbackReason || null : null,
                 sceneNumbers: job.fallbackScenes,
-                clearedScene: targetSceneNumber,
+                clearedScenes: targetSceneNumbers.filter((sceneNumber) =>
+                  previousFallbacks.includes(sceneNumber),
+                ),
               });
               sendLog(
                 'code',
                 'success',
                 tr(
-                  `تم اجتياز التحقق للمشهد ${targetSceneNumber} — أُزيل تنبيه القالب الاحتياطي من الخط الزمني.`,
-                  `Scene ${targetSceneNumber} passed validation cleanly — its fallback warning was removed from the timeline.`,
+                  `تم اجتياز التحقق للمشاهد ${targetSceneNumbers.join(', ')} — أُزيل تنبيه القالب الاحتياطي من الخط الزمني.`,
+                  `Scenes ${targetSceneNumbers.join(', ')} passed validation cleanly — their fallback warnings were removed from the timeline.`,
                 ),
               );
             }
@@ -13321,6 +13551,7 @@ async function startServer() {
         }
         registerMediaTitle(job.outputName, job.title || job.masterPrompt || job.id, job.id);
         syncExportProject(job);
+        saveRenderProjectSnapshot(job);
         sendStep('render', 'completed', 100);
         sendLog(
           'render',
