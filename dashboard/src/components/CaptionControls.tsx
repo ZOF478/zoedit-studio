@@ -7,6 +7,7 @@ import type {
   CaptionColors,
 } from '../types/studio';
 import { ColorFormatPicker } from './ColorFormatPicker';
+import { SearchableSelect } from './SearchableSelect';
 import {
   CAPTION_SIZE_MAX,
   CAPTION_SIZE_MIN,
@@ -183,22 +184,18 @@ export function CaptionControls({
                 <span className="min-w-0 flex-1 truncate text-[10px] font-semibold text-slate-300">
                   {t(labelAr, labelEn)}
                 </span>
-                <select
+                <SearchableSelect
+                  className="w-[104px] shrink-0"
+                  options={(['background', 'text', 'primary', 'secondary', 'accent', 'custom'] as CaptionColorSource[]).map(
+                    (option) => ({ value: option, label: sourceLabel(option) }),
+                  )}
                   value={source}
+                  onChange={(next) => setSource(sourceField, next as CaptionColorSource)}
                   disabled={disabled}
-                  aria-label={t(`مصدر لون ${labelAr}`, `${labelEn} color source`)}
-                  onChange={(event) =>
-                    setSource(sourceField, event.target.value as CaptionColorSource)
-                  }
-                  className="w-[104px] shrink-0 rounded-lg border border-white/10 bg-[#10141D] px-1.5 py-1 text-[10px] text-slate-100 focus:border-sky-400 focus:outline-none disabled:cursor-not-allowed disabled:opacity-40"
-                >
-                  <option value="background">{sourceLabel('background')}</option>
-                  <option value="text">{sourceLabel('text')}</option>
-                  <option value="primary">{sourceLabel('primary')}</option>
-                  <option value="secondary">{sourceLabel('secondary')}</option>
-                  <option value="accent">{sourceLabel('accent')}</option>
-                  <option value="custom">{sourceLabel('custom')}</option>
-                </select>
+                  ariaLabel={t(`مصدر لون ${labelAr}`, `${labelEn} color source`)}
+                  searchPlaceholder={t('ابحث عن مصدر...', 'Search sources...')}
+                  triggerClassName="py-1 text-[10px]"
+                />
               </div>
               {source === 'custom' ? (
                 <ColorFormatPicker

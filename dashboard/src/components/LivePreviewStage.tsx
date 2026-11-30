@@ -54,7 +54,7 @@ export function LivePreviewStage({
   const [studioError, setStudioError] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const playerFrameRef = useRef<HTMLDivElement | null>(null);
-  const studioLauncherUrl = `${apiBaseUrl.replace(/\/api\/?$/, '')}/studio`;
+  const studioLauncherUrl = `${apiBaseUrl.replace(/\/api\/?$/, '')}/studio/`;
 
   useEffect(() => {
     const handleFullscreenChange = () => {

@@ -209,6 +209,7 @@ export interface SceneItem {
 export interface ProjectState {
   topic: string;
   scenes: SceneItem[];
+  userAssets?: UserAsset[];
   aiProvider?: AiProviderId;
   aiModel?: string;
   voiceProvider?: VoiceProviderId;

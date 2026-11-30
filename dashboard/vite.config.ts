@@ -19,8 +19,8 @@ export default defineConfig(() => {
           if (error) {
             return;
           }
-          const distDir = path.resolve(__dirname, 'dist');
-          const srcAssets = path.resolve(__dirname, 'src/assets');
+          const distDir = path.resolve(import.meta.dirname, 'dist');
+          const srcAssets = path.resolve(import.meta.dirname, 'src/assets');
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
@@ -28,23 +28,26 @@ export default defineConfig(() => {
         },
       },
     ],
+    build: {
+      chunkSizeWarningLimit: 700,
+    },
     resolve: {
       dedupe: ['react', 'react-dom', 'remotion'],
       alias: [
-        {find: /^@\//, replacement: `${path.resolve(__dirname, '.')}/`},
+        {find: /^@\//, replacement: `${path.resolve(import.meta.dirname, '.')}/`},
         // Keep every Remotion/React import on one physical copy. The dashboard
         // and the shared /src compositions otherwise resolve two package
         // instances, which leaves the <Player /> stuck on a black frame.
-        {find: /^remotion$/, replacement: path.resolve(__dirname, 'node_modules/remotion')},
-        {find: /^remotion\//, replacement: `${path.resolve(__dirname, 'node_modules/remotion')}/`},
+        {find: /^remotion$/, replacement: path.resolve(import.meta.dirname, 'node_modules/remotion')},
+        {find: /^remotion\//, replacement: `${path.resolve(import.meta.dirname, 'node_modules/remotion')}/`},
         {
           find: /^@remotion\/player$/,
-          replacement: path.resolve(__dirname, 'node_modules/@remotion/player'),
+          replacement: path.resolve(import.meta.dirname, 'node_modules/@remotion/player'),
         },
-        {find: /^react$/, replacement: path.resolve(__dirname, 'node_modules/react')},
-        {find: /^react\//, replacement: `${path.resolve(__dirname, 'node_modules/react')}/`},
-        {find: /^react-dom$/, replacement: path.resolve(__dirname, 'node_modules/react-dom')},
-        {find: /^react-dom\//, replacement: `${path.resolve(__dirname, 'node_modules/react-dom')}/`},
+        {find: /^react$/, replacement: path.resolve(import.meta.dirname, 'node_modules/react')},
+        {find: /^react\//, replacement: `${path.resolve(import.meta.dirname, 'node_modules/react')}/`},
+        {find: /^react-dom$/, replacement: path.resolve(import.meta.dirname, 'node_modules/react-dom')},
+        {find: /^react-dom\//, replacement: `${path.resolve(import.meta.dirname, 'node_modules/react-dom')}/`},
       ],
     },
     server: {

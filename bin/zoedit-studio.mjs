@@ -391,8 +391,10 @@ async function resolveServerPort(requestedPort, host) {
   return null;
 }
 
-async function resolveRemotionPort(host) {
+async function resolveRemotionPort(host, excludedPorts = []) {
+  const excluded = new Set(excludedPorts);
   for (let port = REMOTION_PORT_START; port <= REMOTION_PORT_END; port += 1) {
+    if (excluded.has(port)) continue;
     if (await isPortFree(port, host)) return port;
   }
   fail(`no free port found for Remotion Studio in range ${REMOTION_PORT_START}-${REMOTION_PORT_END}`);
@@ -503,54 +505,47 @@ function printHeader() {
   console.log('  ----------------------------------------');
 }
 
-function printLocalBanner(port, remotionPort, host) {
+function printLocalBanner(port, host) {
   const display = isLoopbackHost(host) ? 'localhost' : host;
   const scope = isLoopbackHost(host) ? ' (local only)' : '';
   printHeader();
   console.log(`  Dashboard   http://${display}:${port}`);
-  console.log(`  Remotion    http://${display}:${remotionPort}`);
+  console.log(`  Remotion    http://${display}:${port}/studio/`);
   console.log(`  Binding     ${host}${scope}`);
   console.log('');
 }
 
-async function printRemoteBanner(port, remotionPort) {
+async function printRemoteBanner(port) {
   const ip = await detectServerIPv4();
   const target = ip === '127.0.0.1' ? os.hostname() : ip;
   const user = getRemoteUser();
   printHeader();
   console.log(`  Dashboard   http://127.0.0.1:${port} (server)`);
-  console.log(`  Remotion    http://127.0.0.1:${remotionPort} (server)`);
+  console.log(`  Remotion    http://127.0.0.1:${port}/studio/ (server)`);
   console.log('  Binding     127.0.0.1 (local only)');
   console.log(`  Server IP   ${ip}`);
   console.log('');
   console.log('  SSH / headless session detected - no browser was opened.');
   console.log('');
-  console.log('  Recommended: forward the ports over SSH, then open the dashboard locally:');
+  console.log('  Recommended: forward the dashboard port over SSH, then open the dashboard locally:');
   console.log('');
   console.log(
-    `    ssh -L ${port}:127.0.0.1:${port} -L ${remotionPort}:127.0.0.1:${remotionPort} ${user}@${target}`,
+    `    ssh -L ${port}:127.0.0.1:${port} ${user}@${target}`,
   );
   console.log('');
   console.log(`    Then open http://localhost:${port} on your computer.`);
+  console.log(`    Remotion Studio is served at http://localhost:${port}/studio/ — no extra port needed.`);
   console.log('');
 }
 
-async function printBanner(options, port, remotionPort, existing) {
+async function printBanner(options, port, existing) {
   if (isRemoteSession()) {
-    await printRemoteBanner(port, remotionPort);
+    await printRemoteBanner(port);
   } else {
-    printLocalBanner(port, remotionPort, options.host);
+    printLocalBanner(port, options.host);
   }
   if (existing) console.log('  Reusing the existing Zoedit Studio instance.');
   console.log('');
-}
-
-function readRemotionPortForBanner(port) {
-  const state = readRuntimeState();
-  if (state && state.port === port && Number.isInteger(state.remotionPort)) {
-    return state.remotionPort;
-  }
-  return REMOTION_PORT_START;
 }
 
 function shouldOpenBrowser(options) {
@@ -655,13 +650,12 @@ async function main() {
   const url = `http://localhost:${resolution.port}`;
 
   if (resolution.existing) {
-    const remotionPort = readRemotionPortForBanner(resolution.port);
-    await printBanner(options, resolution.port, remotionPort, true);
+    await printBanner(options, resolution.port, true);
     if (shouldOpenBrowser(options)) openBrowser(url);
     return;
   }
 
-  const remotionPort = await resolveRemotionPort(options.host);
+  const remotionPort = await resolveRemotionPort(options.host, [resolution.port]);
   console.log(`Starting Zoedit Studio on port ${resolution.port}...`);
 
   serverProcess = spawnServer(resolution.port, options.host, remotionPort);
@@ -693,7 +687,7 @@ async function main() {
     return;
   }
 
-  await printBanner(options, resolution.port, remotionPort, false);
+  await printBanner(options, resolution.port, false);
   if (shouldOpenBrowser(options)) openBrowser(url);
 }
 

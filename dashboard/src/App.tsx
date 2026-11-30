@@ -1177,6 +1177,7 @@ export default function App() {
         prev && scenes.some((scene) => scene.id === prev) ? prev : scenes[0]?.id ?? null
       );
       setSelectedScenes((prev) => {
+        if (quickTweakTargetResetRef.current) return [];
         const valid = prev.filter((sceneNumber) =>
           scenes.some((scene) => scene.index === sceneNumber)
         );
@@ -1908,6 +1909,7 @@ export default function App() {
     setExportFallback(null);
     if (!tweakInstruction) {
       setFallbackScenes([]);
+      setSelectedScenes([]);
       quickTweakTargetResetRef.current = false;
     }
     if (tweakInstruction) {
@@ -2530,11 +2532,14 @@ export default function App() {
         );
       }
 
-      setMasterPrompt(snapshot.masterPrompt || project.topic || '');
+      const restoredMasterPrompt = snapshot.masterPrompt || project.topic || '';
+      initialPromptRef.current = restoredMasterPrompt;
+      setMasterPrompt(restoredMasterPrompt);
       setVoiceoverScript(
         snapshot.voiceoverScript ||
           project.scenes.map((scene) => scene.narration).join('\n\n'),
       );
+      setUserAssets(project.userAssets ?? []);
       if (
         typeof project.aiProvider === 'string' &&
         AI_PROVIDERS.some((provider) => provider.id === project.aiProvider)
@@ -2616,9 +2621,13 @@ export default function App() {
       );
       setFallbackScenes(normalizeFallbackScenes(project.fallbackScenes));
       const firstSceneId = project.scenes[0]?.id ?? null;
-      setSelectedSceneId(project.selectedSceneId || firstSceneId);
-      setQuickTweakTargetSceneId(project.selectedSceneId || firstSceneId);
-      setSelectedScenes(project.scenes[0] ? [1] : []);
+      const restoredSceneId = project.selectedSceneId || firstSceneId;
+      const restoredSceneIndex = project.scenes.findIndex(
+        (scene) => scene.id === restoredSceneId,
+      );
+      setSelectedSceneId(restoredSceneId);
+      setQuickTweakTargetSceneId(restoredSceneId);
+      setSelectedScenes(restoredSceneIndex >= 0 ? [restoredSceneIndex + 1] : []);
       quickTweakTargetResetRef.current = false;
       setQuickTweakNotice(
         t(

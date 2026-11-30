@@ -1,5 +1,6 @@
 import { Move } from 'lucide-react';
 import { useI18n } from '../i18n';
+import { SearchableSelect } from './SearchableSelect';
 import {
   WATERMARK_POSITIONS,
   type WatermarkPosition,
@@ -28,30 +29,24 @@ export function WatermarkPositionPicker({
   const { t } = useI18n();
 
   return (
-    <label
+    <div
       title={t('موضع العلامة المائية', 'Watermark position')}
-      className={`inline-flex min-w-0 shrink-0 items-center gap-1.5 rounded-lg border border-white/10 bg-[#10141D] px-2 py-1.5 text-[11px] text-slate-100 focus-within:border-sky-400 disabled:opacity-40 ${className}`}
+      className={`inline-flex min-w-0 shrink-0 items-center gap-1.5 text-[11px] text-slate-100 disabled:opacity-40 ${className}`}
     >
       <Move className="h-3.5 w-3.5 shrink-0 text-sky-300" />
-      <select
+      <SearchableSelect
+        className="min-w-[130px] flex-1"
+        options={WATERMARK_POSITIONS.map((position) => ({
+          value: position,
+          label: t(POSITION_LABELS[position].ar, POSITION_LABELS[position].en),
+        }))}
         value={value}
+        onChange={(next) => onChange(next as WatermarkPosition)}
         disabled={disabled}
-        aria-label={t('موضع العلامة المائية', 'Watermark position')}
-        onChange={(event) =>
-          onChange(event.target.value as WatermarkPosition)
-        }
-        className="min-w-0 flex-1 cursor-pointer bg-transparent text-[11px] font-semibold text-slate-100 focus:outline-none disabled:cursor-not-allowed disabled:opacity-40"
-      >
-        {WATERMARK_POSITIONS.map((position) => (
-          <option
-            key={position}
-            value={position}
-            className="bg-[#10141D] text-slate-100"
-          >
-            {t(POSITION_LABELS[position].ar, POSITION_LABELS[position].en)}
-          </option>
-        ))}
-      </select>
-    </label>
+        ariaLabel={t('موضع العلامة المائية', 'Watermark position')}
+        searchPlaceholder={t('ابحث عن موضع...', 'Search positions...')}
+        triggerClassName="py-1 text-[11px] font-semibold"
+      />
+    </div>
   );
 }

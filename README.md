@@ -147,7 +147,7 @@ Run it from any folder. The CLI resolves the project, `.env`, dashboard, and Rem
 1. **From your local computer terminal**, open the tunnel:
 
    ```bash
-   ssh -L 4789:127.0.0.1:4789 -L 3333:127.0.0.1:3333 user@your-server-ip
+   ssh -L 4789:127.0.0.1:4789 user@your-server-ip
    ```
 
 2. **Inside that SSH session**, run `zoedit-studio` (installed once in Step 1):
@@ -156,7 +156,7 @@ Run it from any folder. The CLI resolves the project, `.env`, dashboard, and Rem
    zoedit-studio
    ```
 
-3. **Open `http://localhost:4789` in your local browser.** The CLI prints the exact tunnel command for your server, including the detected IP and both ports.
+3. **Open `http://localhost:4789` in your local browser.** The CLI prints the exact tunnel command for your server, including the detected IP. Remotion Studio is proxied at `http://localhost:4789/studio/`, so only the dashboard port needs forwarding.
 
 ### CLI options & troubleshooting
 
@@ -168,7 +168,7 @@ Run it from any folder. The CLI resolves the project, `.env`, dashboard, and Rem
 | `--help`, `-h` | — | Print usage, flags, and examples. |
 | `--version`, `-v` | — | Print the installed version (currently `1.3.3`). |
 
-The CLI reuses an already-running Zoedit Studio instance and automatically reclaims stale Zoedit Studio listeners. Remotion Studio uses the first free port in `3333`–`3353`. The dashboard is served at `/`; open `/studio/` to launch Remotion Studio.
+The CLI reuses an already-running Zoedit Studio instance and automatically reclaims stale Zoedit Studio listeners. Remotion Studio runs on an internal loopback port (`3333`–`3353`, never exposed directly) and is fully proxied at `/studio/` through the dashboard port, including HTTP, API calls, live events, and WebSockets. The dashboard is served at `/`; open `/studio/` to launch Remotion Studio.
 
 If a port still looks stuck, reclaim it manually:
 
@@ -357,7 +357,7 @@ The dashboard is built as a fixed **100vh** NLE:
 - ResizeObserver-contained Live Preview and Live Sandbox.
 - Adaptive toolbars that collapse gracefully on smaller screens.
 - Dark Remotion Studio splash and launcher.
-- Local persistence for layout, prompt, script, language, voice provider, voices, filters, captions, palette, watermark, SFX, display modes, and uploaded assets.
+- Local persistence for layout, prompt, script, language, voice provider, voices, filters, captions, palette, watermark, SFX, display modes, and uploaded assets. Preferences are backed up to `~/.zoedit-studio/ui-preferences.json`, so they survive page reloads, server restarts, localhost vs. 127.0.0.1 origin changes, and future updates.
 
 ## Full-Library Smart SFX & Volume Tester
 
@@ -371,7 +371,7 @@ An honest founder note: ElevenLabs still delivers exceptional realism, especiall
 
 Zoedit Studio binds to `127.0.0.1` and is local-only by design. The server validates the `Host` header and checks `Origin`/`Referer` on state-changing requests to block DNS rebinding and cross-site request forgery. For remote access, use the SSH tunnel workflow above instead of exposing the port directly.
 
-- API keys are stored locally in `~/.zoedit-studio/settings.json` with `0600` permissions inside a `0700` state directory.
+- API keys are stored locally in `~/.zoedit-studio/settings.json` and UI preferences in `~/.zoedit-studio/ui-preferences.json`, both with `0600` permissions inside a `0700` state directory.
 - Keys are masked in API responses, never included in client bundles, and redacted from server logs.
 - Uploaded images live in `public/user-assets` with `0700` directories and `0600` files.
 - Uploads are validated by MIME type and file signature; SVGs are sanitized before storage.

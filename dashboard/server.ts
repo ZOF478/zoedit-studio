@@ -1,7 +1,7 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import type { Server as HttpServer } from 'node:http';
+import http, { type Server as HttpServer } from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -129,6 +129,7 @@ const ZOEDIT_HOME_DIR = path.join(os.homedir(), '.zoedit-studio');
 const LEGACY_HOME_DIR = path.join(os.homedir(), ['.zof', 'studio'].join('-'));
 const SETTINGS_FILE = path.join(ZOEDIT_HOME_DIR, 'settings.json');
 const CURRENT_PROJECT_FILE = path.join(ZOEDIT_HOME_DIR, 'current-project.json');
+const UI_PREFERENCES_FILE = path.join(ZOEDIT_HOME_DIR, 'ui-preferences.json');
 const STUDIO_LOG_FILE = path.join(ZOEDIT_HOME_DIR, 'remotion-studio.log');
 const USAGE_FILE = path.join(ZOEDIT_HOME_DIR, 'usage.json');
 
@@ -584,6 +585,7 @@ const VISUAL_QUALITY_CONTRACT = [
 ].join('\n\n');
 
 const IS_PROD = process.env.NODE_ENV === 'production';
+const IS_LOOPBACK_BIND = ['127.0.0.1', 'localhost', '::1', '[::1]'].includes(HOST);
 
 const sessionKeyStore = new Map<string, SessionKeys>();
 const renderJobs = new Map<string, RenderJob>();
@@ -592,8 +594,6 @@ const ALLOWED_LOCAL_ORIGINS = new Set([
   `http://localhost:${PORT}`,
   `http://127.0.0.1:${PORT}`,
   `http://${HOST}:${PORT}`,
-  `http://localhost:${REMOTION_STUDIO_UI_PORT}`,
-  `http://127.0.0.1:${REMOTION_STUDIO_UI_PORT}`,
 ]);
 
 const ALLOWED_HOSTS = new Set([
@@ -609,6 +609,14 @@ const ALLOWED_STATE_ORIGINS = new Set([
 ]);
 
 const STATE_CHANGING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+
+function buildChildEnv(stripSecrets = false): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  if (stripSecrets) {
+    for (const key of SECRET_ENV_KEYS) delete env[key];
+  }
+  return env;
+}
 
 const OPENROUTER_MODEL_MAP: Record<string, string> = {
   'deepseek/deepseek-v4.1-flash': 'deepseek/deepseek-v4.1-flash:free',
@@ -857,8 +865,39 @@ const curatedProviderModels = (provider: AiProviderId): ProviderModelItem[] => {
 const providerLabelFor = (provider: AiProviderId): string =>
   AI_PROVIDERS.find((item) => item.id === provider)?.label || 'Provider';
 
+function parseCustomProviderUrl(raw: string): URL | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+  if (parsed.username || parsed.password) return null;
+  const hostname = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (
+    hostname === '0.0.0.0' ||
+    hostname === '::' ||
+    hostname === 'metadata.google.internal' ||
+    hostname === '100.100.100.200' ||
+    /^169\.254\./.test(hostname) ||
+    /^fe80:/i.test(hostname) ||
+    /^::ffff:169\.254\./.test(hostname)
+  ) {
+    return null;
+  }
+  return parsed;
+}
+
+function cleanCustomProviderBaseUrl(raw: string): string {
+  const trimmed = raw.trim();
+  return parseCustomProviderUrl(trimmed) ? trimmed.replace(/\/+$/, '') : '';
+}
+
 const customModelsEndpoint = (raw: string): string | null => {
-  const trimmed = raw.trim().replace(/\/+$/, '');
+  const trimmed = cleanCustomProviderBaseUrl(raw);
   if (!trimmed) return null;
   let base = trimmed.replace(/\/chat\/completions$/i, '');
   if (!/\/v\d+$/i.test(base)) base = `${base}/v1`;
@@ -939,15 +978,33 @@ async function fetchProviderModelsLive(
         entry.pricing && typeof entry.pricing === 'object'
           ? (entry.pricing as Record<string, unknown>)
           : null;
-      const promptPrice = Number(pricing?.prompt);
-      const completionPrice = Number(pricing?.completion);
+      const parsePrice = (value: unknown): number => {
+        if (typeof value === 'number') return value;
+        if (typeof value !== 'string') return Number.NaN;
+        const cleaned = value.replace(/[^0-9.+-]/g, '');
+        return cleaned ? Number(cleaned) : Number.NaN;
+      };
+      const priceCandidates = [
+        pricing?.prompt,
+        pricing?.completion,
+        pricing?.input,
+        pricing?.output,
+        pricing?.request,
+        typeof entry.pricing === 'number' || typeof entry.pricing === 'string'
+          ? entry.pricing
+          : undefined,
+        entry.price,
+        entry.cost,
+      ]
+        .map(parsePrice)
+        .filter((value) => Number.isFinite(value));
+      const hasZeroPricing = priceCandidates.length > 0 && priceCandidates.every((value) => value <= 0);
       const isFree =
         id.endsWith(':free') ||
-        (pricing !== null &&
-          Number.isFinite(promptPrice) &&
-          Number.isFinite(completionPrice) &&
-          promptPrice <= 0 &&
-          completionPrice <= 0);
+        entry.is_free === true ||
+        entry.free === true ||
+        entry.free_tier === true ||
+        hasZeroPricing;
       const contextLength = Number(entry.context_length);
       const note =
         Number.isFinite(contextLength) && contextLength > 0
@@ -1434,22 +1491,6 @@ function cleanSettingString(value: unknown, maxLength = 512): string {
   return typeof value === 'string' ? value.trim().slice(0, maxLength) : '';
 }
 
-function escapeHtml(value: string): string {
-  return value.replace(/[&<>"']/g, (char) => {
-    switch (char) {
-      case '&':
-        return '&amp;';
-      case '<':
-        return '&lt;';
-      case '>':
-        return '&gt;';
-      case '"':
-        return '&quot;';
-      default:
-        return '&#39;';
-    }
-  });
-}
 
 function readJsonFileSafe(filePath: string): unknown | null {
   try {
@@ -1627,6 +1668,69 @@ function saveStudioSettings(settings: StudioSettings): void {
   ensurePrivateStateDir();
   writeJsonFile(SETTINGS_FILE, settings);
   restrictPrivateFile(SETTINGS_FILE);
+}
+
+interface UiPreferencesStore {
+  version: number;
+  updatedAt: number;
+  values: Record<string, string>;
+}
+
+const UI_PREFERENCE_TRANSIENT_KEYS = new Set([
+  'zoedit-studio-reset-pending-v1',
+  'zoedit-studio-ui-prefs-meta-v1',
+]);
+const UI_PREFERENCE_KEY_PATTERN = /^(?:zoedit-studio-|zof-studio-)[a-zA-Z0-9._-]{1,160}$/;
+
+function sanitizeUiPreferenceValues(raw: unknown): Record<string, string> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const values: Record<string, string> = {};
+  let totalBytes = 0;
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (
+      !UI_PREFERENCE_KEY_PATTERN.test(key) ||
+      UI_PREFERENCE_TRANSIENT_KEYS.has(key) ||
+      typeof value !== 'string'
+    ) {
+      continue;
+    }
+    totalBytes += Buffer.byteLength(value, 'utf8');
+    if (totalBytes > 2 * 1024 * 1024) break;
+    values[key] = value;
+  }
+  return values;
+}
+
+function readUiPreferences(): UiPreferencesStore | null {
+  const raw = readJsonFileSafe(UI_PREFERENCES_FILE);
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const record = raw as Record<string, unknown>;
+  return {
+    version: Number.isFinite(Number(record.version)) ? Number(record.version) : 1,
+    updatedAt: Number.isFinite(Number(record.updatedAt)) ? Number(record.updatedAt) : 0,
+    values: sanitizeUiPreferenceValues(record.values),
+  };
+}
+
+function saveUiPreferences(
+  incomingValues: Record<string, string>,
+  updatedAt: number,
+  replace: boolean,
+): UiPreferencesStore {
+  ensurePrivateStateDir();
+  const existing = replace ? null : readUiPreferences();
+  const store: UiPreferencesStore = {
+    version: 1,
+    updatedAt:
+      Number.isFinite(updatedAt) && updatedAt > 0 ? Math.floor(updatedAt) : Date.now(),
+    values: {
+      ...(existing?.values ?? {}),
+      ...incomingValues,
+    },
+  };
+  writeJsonFile(UI_PREFERENCES_FILE, store);
+  restrictPrivateFile(UI_PREFERENCES_FILE);
+  return store;
 }
 
 function normalizeFallbackSceneNumbers(
@@ -3438,6 +3542,11 @@ type MediaFileInfo = {
 let remotionStudioProcess: ChildProcess | null = null;
 let remotionStudioUiProcess: ChildProcess | null = null;
 let lastStudioSpawnError: string | null = null;
+const studioLifecycleVersion: Record<StudioProcessKind, number> = {
+  studio: 0,
+  'studio-ui': 0,
+};
+const studioReadyCache = new Map<StudioProcessKind, number>();
 let dashboardHttpServer: HttpServer | null = null;
 let dashboardShuttingDown = false;
 
@@ -3824,7 +3933,7 @@ function spawnStudioProcess(port: number, kind: StudioProcessKind): ChildProcess
       ],
       {
         cwd: PROJECT_ROOT,
-        env: { ...process.env },
+        env: buildChildEnv(true),
         // Detached keeps Studio in its own process group so it survives the
         // dashboard request/server lifecycle and keeps running after export.
         detached: process.platform !== 'win32',
@@ -3847,6 +3956,7 @@ function spawnStudioProcess(port: number, kind: StudioProcessKind): ChildProcess
   const clearReference = () => {
     if (trackedStudioProcess(kind) === child) {
       setTrackedStudioProcess(kind, null);
+      studioReadyCache.delete(kind);
     }
   };
 
@@ -3867,11 +3977,13 @@ function spawnStudioProcess(port: number, kind: StudioProcessKind): ChildProcess
 
 async function checkStudioHttp(port: number): Promise<boolean> {
   try {
-    const response = await fetch(`http://127.0.0.1:${port}/`, {
+    const response = await fetch(`http://127.0.0.1:${port}/__remotion_config`, {
       redirect: 'manual',
       signal: AbortSignal.timeout(2000),
     });
-    return response.status > 0;
+    if (!response.ok) return false;
+    const config = (await response.json()) as { isRemotion?: unknown };
+    return config?.isRemotion === true;
   } catch {
     return false;
   }
@@ -3897,11 +4009,39 @@ async function waitForStudio(
 
 const studioLaunchPromises = new Map<StudioProcessKind, Promise<StudioLaunchResult>>();
 
+function stoppedStudioResult(kind: StudioProcessKind, port: number): StudioLaunchResult {
+  return {
+    running: false,
+    started: false,
+    port,
+    url: `http://localhost:${port}`,
+    error:
+      kind === 'studio-ui'
+        ? 'تم إيقاف Remotion Studio. أعد فتحه لبدء عملية جديدة.'
+        : 'تم إيقاف عملية Remotion Studio.',
+  };
+}
+
 async function ensureStudioProcess(
   kind: StudioProcessKind,
   port: number,
   timeoutMs = STUDIO_START_TIMEOUT_MS,
 ): Promise<StudioLaunchResult> {
+  const readyAt = studioReadyCache.get(kind);
+  if (readyAt && Date.now() - readyAt < 1500) {
+    const tracked = trackedStudioProcess(kind);
+    if (!tracked || isProcessAlive(tracked)) {
+      return {
+        running: true,
+        started: false,
+        port,
+        url: `http://localhost:${port}`,
+        ...(tracked && tracked.pid ? { pid: tracked.pid } : {}),
+      };
+    }
+    studioReadyCache.delete(kind);
+  }
+
   const inFlight = studioLaunchPromises.get(kind);
   if (inFlight) return inFlight;
 
@@ -3920,11 +4060,24 @@ async function launchStudioProcess(
   timeoutMs: number,
 ): Promise<StudioLaunchResult> {
   const url = `http://localhost:${port}`;
+  const lifecycle = studioLifecycleVersion[kind];
+  const isCurrentLifecycle = () => studioLifecycleVersion[kind] === lifecycle;
+  if (port === PORT) {
+    return {
+      running: false,
+      started: false,
+      port,
+      url,
+      error: 'لا يمكن تشغيل Remotion Studio على منفذ لوحة التحكم نفسه.',
+    };
+  }
   const tracked = trackedStudioProcess(kind);
   const trackedAlive = isProcessAlive(tracked);
 
   if (!trackedAlive && (await checkPortOpen(port))) {
     if (await checkStudioHttp(port)) {
+      if (!isCurrentLifecycle()) return stoppedStudioResult(kind, port);
+      studioReadyCache.set(kind, Date.now());
       return {
         running: true,
         started: false,
@@ -3947,6 +4100,8 @@ async function launchStudioProcess(
     };
   }
 
+  if (!isCurrentLifecycle()) return stoppedStudioResult(kind, port);
+
   let child = trackedAlive ? tracked : null;
   if (!child) {
     try {
@@ -3964,16 +4119,20 @@ async function launchStudioProcess(
 
   let status = await waitForStudio(port, child, timeoutMs);
   let recovered = false;
+  if (!isCurrentLifecycle()) return stoppedStudioResult(kind, port);
 
   if (status === 'exited') {
     // The previous launch exited early (stale instance, crash, or a port race).
     // Clear the dead reference and try exactly once more so the dashboard can
     // recover without needing a server restart.
     setTrackedStudioProcess(kind, null);
+    studioReadyCache.delete(kind);
+    if (!isCurrentLifecycle()) return stoppedStudioResult(kind, port);
     try {
       child = spawnStudioProcess(port, kind);
       recovered = true;
       status = await waitForStudio(port, child, timeoutMs);
+      if (!isCurrentLifecycle()) return stoppedStudioResult(kind, port);
     } catch (error) {
       return {
         running: false,
@@ -3987,6 +4146,7 @@ async function launchStudioProcess(
   }
 
   if (status === 'ready') {
+    studioReadyCache.set(kind, Date.now());
     return {
       running: true,
       started: true,
@@ -4020,7 +4180,7 @@ function findPidsOnPort(port: number): Promise<number[]> {
   return new Promise((resolve) => {
     execFile(
       'lsof',
-      ['-ti', `tcp:${port}`],
+      ['-ti', `tcp:${port}`, '-sTCP:LISTEN'],
       { timeout: 5000, maxBuffer: 1024 * 1024 },
       (error, stdout) => {
         if (error && !stdout) {
@@ -4041,6 +4201,393 @@ async function ensureRemotionStudioUi(): Promise<StudioLaunchResult> {
   return ensureStudioProcess('studio-ui', REMOTION_STUDIO_UI_PORT);
 }
 
+const STUDIO_PROXY_PREFIX = '/studio';
+const STUDIO_PROXY_HOST = '127.0.0.1';
+
+function studioProxyPath(originalUrl: string): string {
+  const url = originalUrl || '/';
+  if (
+    url === STUDIO_PROXY_PREFIX ||
+    url.startsWith(`${STUDIO_PROXY_PREFIX}/`) ||
+    url.startsWith(`${STUDIO_PROXY_PREFIX}?`)
+  ) {
+    const stripped = url.slice(STUDIO_PROXY_PREFIX.length);
+    if (!stripped) return '/';
+    return stripped.startsWith('?') ? `/${stripped}` : stripped;
+  }
+  return url;
+}
+
+const STUDIO_CLIENT_SHIM = `<script>(function () {
+  var PREFIX = '/studio';
+  var pageOrigin = window.location.origin;
+  function shouldPrefix(pathname) {
+    return Boolean(pathname) && pathname.charAt(0) === '/' && pathname !== PREFIX && pathname.indexOf(PREFIX + '/') !== 0;
+  }
+  function prefixPath(pathname) {
+    return shouldPrefix(pathname) ? PREFIX + pathname : pathname;
+  }
+  function rebase(value) {
+    if (typeof value === 'string') {
+      if (value.charAt(0) === '/') {
+        if (value.charAt(1) === '/') return value;
+        var queryIndex = value.search(/[?#]/);
+        var pathname = queryIndex === -1 ? value : value.slice(0, queryIndex);
+        var suffix = queryIndex === -1 ? '' : value.slice(queryIndex);
+        return prefixPath(pathname || '/') + suffix;
+      }
+      var lowerValue = value.slice(0, 8).toLowerCase();
+      if (lowerValue.indexOf('ws://') === 0 || lowerValue.indexOf('wss://') === 0) {
+        try {
+          var socketUrl = new URL(value);
+          if (socketUrl.host === window.location.host) {
+            var socketPath = prefixPath(socketUrl.pathname);
+            if (socketPath !== socketUrl.pathname) {
+              return socketUrl.protocol + '//' + socketUrl.host + socketPath + socketUrl.search + socketUrl.hash;
+            }
+          }
+        } catch (error) {}
+        return value;
+      }
+      if (lowerValue.indexOf('http://') === 0 || lowerValue.indexOf('https://') === 0) {
+        try {
+          var absoluteUrl = new URL(value);
+          if (absoluteUrl.origin === pageOrigin) {
+            var absolutePath = prefixPath(absoluteUrl.pathname);
+            if (absolutePath !== absoluteUrl.pathname) {
+              return absoluteUrl.origin + absolutePath + absoluteUrl.search + absoluteUrl.hash;
+            }
+          }
+        } catch (error) {}
+      }
+      return value;
+    }
+    try {
+      var url = value instanceof URL ? new URL(value.href) : new URL(String(value), pageOrigin);
+      if (url.origin === pageOrigin) {
+        var nextPath = prefixPath(url.pathname);
+        if (nextPath !== url.pathname) return url.origin + nextPath + url.search + url.hash;
+      }
+    } catch (error) {}
+    return value;
+  }
+  function rebaseRequest(input) {
+    if (typeof Request !== 'undefined' && input instanceof Request) {
+      var nextUrl = rebase(input.url);
+      if (nextUrl !== input.url) return new Request(nextUrl, input);
+    }
+    return rebase(input);
+  }
+  var nativeFetch = window.fetch;
+  if (nativeFetch) {
+    window.fetch = function (input, init) {
+      return nativeFetch.call(this, rebaseRequest(input), init);
+    };
+  }
+  if (typeof EventSource === 'function') {
+    var NativeEventSource = EventSource;
+    var PatchedEventSource = function (url, config) {
+      return new NativeEventSource(rebase(url), config);
+    };
+    PatchedEventSource.prototype = NativeEventSource.prototype;
+    ['CONNECTING', 'OPEN', 'CLOSED'].forEach(function (key) {
+      PatchedEventSource[key] = NativeEventSource[key];
+    });
+    window.EventSource = PatchedEventSource;
+  }
+  if (typeof XMLHttpRequest === 'function') {
+    var nativeOpen = XMLHttpRequest.prototype.open;
+    XMLHttpRequest.prototype.open = function (method, url) {
+      var args = Array.prototype.slice.call(arguments);
+      args[1] = rebase(url);
+      return nativeOpen.apply(this, args);
+    };
+  }
+  if (typeof WebSocket === 'function') {
+    var NativeWebSocket = WebSocket;
+    var PatchedWebSocket = function (url, protocols) {
+      var nextUrl = rebase(url);
+      if (typeof nextUrl === 'string') {
+        nextUrl = nextUrl.replace(/^http:/i, 'ws:').replace(/^https:/i, 'wss:');
+      }
+      return protocols === undefined
+        ? new NativeWebSocket(nextUrl)
+        : new NativeWebSocket(nextUrl, protocols);
+    };
+    PatchedWebSocket.prototype = NativeWebSocket.prototype;
+    ['CONNECTING', 'OPEN', 'CLOSING', 'CLOSED'].forEach(function (key) {
+      PatchedWebSocket[key] = NativeWebSocket[key];
+    });
+    window.WebSocket = PatchedWebSocket;
+  }
+  function rebaseHistoryUrl(url) {
+    if (typeof url === 'string' && url.charAt(0) === '/' && url.charAt(1) !== '/') return rebase(url);
+    if (url instanceof URL) return rebase(url);
+    return url;
+  }
+  var nativePushState = window.history.pushState;
+  var nativeReplaceState = window.history.replaceState;
+  window.history.pushState = function (state, title, url) {
+    return nativePushState.call(this, state, title, rebaseHistoryUrl(url));
+  };
+  window.history.replaceState = function (state, title, url) {
+    return nativeReplaceState.call(this, state, title, rebaseHistoryUrl(url));
+  };
+})();</script>`;
+
+function rewriteStudioHtml(html: string): string {
+  let output = html;
+  output = output.replace(
+    /(window\.remotion_publicPath\s*=\s*)"\/"/g,
+    '$1"/studio/"',
+  );
+  output = output.replace(/"\/static-/g, '"/studio/static-');
+  output = output.replace(/"\/outputs-/g, '"/studio/outputs-');
+  output = output.replace(/(\s(?:src|href)=")\/(?!\/|studio\/)/gi, '$1/studio/');
+  output = output.includes('</head>')
+    ? output.replace('</head>', `${STUDIO_CLIENT_SHIM}</head>`)
+    : `${STUDIO_CLIENT_SHIM}${output}`;
+  return output;
+}
+
+const HOP_BY_HOP_HEADERS = new Set([
+  'connection',
+  'keep-alive',
+  'proxy-authenticate',
+  'proxy-authorization',
+  'te',
+  'trailer',
+  'transfer-encoding',
+  'upgrade',
+]);
+
+function filterProxyHeaders(
+  headers: http.IncomingHttpHeaders,
+  overrides: Record<string, string | undefined> = {},
+): http.OutgoingHttpHeaders {
+  const result: http.OutgoingHttpHeaders = {};
+  for (const [name, value] of Object.entries(headers)) {
+    if (value === undefined) continue;
+    if (HOP_BY_HOP_HEADERS.has(name.toLowerCase())) continue;
+    result[name] = value;
+  }
+  for (const [name, value] of Object.entries(overrides)) {
+    if (value === undefined) delete result[name];
+    else result[name] = value;
+  }
+  return result;
+}
+
+function rebaseStudioLocation(location: unknown): unknown {
+  if (
+    typeof location === 'string' &&
+    location.startsWith('/') &&
+    !location.startsWith('//') &&
+    location !== STUDIO_PROXY_PREFIX &&
+    !location.startsWith(`${STUDIO_PROXY_PREFIX}/`)
+  ) {
+    return `${STUDIO_PROXY_PREFIX}${location}`;
+  }
+  return location;
+}
+
+function proxyStudioRequest(req: Request, res: Response): void {
+  const upstreamPath = studioProxyPath(req.originalUrl || req.url);
+  const proxyRequest = http.request(
+    {
+      hostname: STUDIO_PROXY_HOST,
+      port: REMOTION_STUDIO_UI_PORT,
+      method: req.method,
+      path: upstreamPath,
+      headers: filterProxyHeaders(req.headers, {
+        host: req.headers.host,
+        'accept-encoding': 'identity',
+      }),
+    },
+    (proxyResponse) => {
+      proxyRequest.setTimeout(0);
+      const statusCode = proxyResponse.statusCode || 502;
+      const contentType = String(proxyResponse.headers['content-type'] || '');
+      const responseHeaders = filterProxyHeaders(proxyResponse.headers, {
+        'referrer-policy': 'same-origin',
+        location: rebaseStudioLocation(proxyResponse.headers.location) as
+          | string
+          | undefined,
+      });
+      const isStaticAsset =
+        upstreamPath.startsWith('/static-') || upstreamPath.startsWith('/outputs-');
+      const shouldBufferHtml =
+        contentType.includes('text/html') &&
+        !isStaticAsset &&
+        req.method !== 'HEAD';
+      if (shouldBufferHtml) {
+        const chunks: Buffer[] = [];
+        proxyResponse.on('data', (chunk: Buffer) => chunks.push(chunk));
+        proxyResponse.on('end', () => {
+          if (res.writableEnded) return;
+          const raw = Buffer.concat(chunks);
+          const isStudioDocument = raw.includes('window.remotion_isStudio');
+          const buffer = isStudioDocument
+            ? Buffer.from(rewriteStudioHtml(raw.toString('utf8')), 'utf8')
+            : raw;
+          delete responseHeaders['content-length'];
+          responseHeaders['content-length'] = String(buffer.length);
+          responseHeaders['cache-control'] = 'no-store';
+          res.writeHead(statusCode, responseHeaders);
+          res.end(buffer);
+        });
+        proxyResponse.on('error', () => {
+          if (!res.headersSent) res.statusCode = 502;
+          res.destroy();
+        });
+        return;
+      }
+      res.writeHead(statusCode, responseHeaders);
+      proxyResponse.on('error', () => {
+        if (!res.headersSent) res.statusCode = 502;
+        res.destroy();
+      });
+      proxyResponse.pipe(res);
+    },
+  );
+  proxyRequest.setTimeout(60_000, () => {
+    proxyRequest.destroy(new Error('Remotion Studio did not respond in time.'));
+  });
+  proxyRequest.on('error', (error) => {
+    if (res.headersSent) {
+      res.destroy();
+      return;
+    }
+    res.status(502).json({
+      ok: false,
+      error: `تعذر الوصول إلى Remotion Studio الداخلي: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    });
+  });
+  req.once('aborted', () => proxyRequest.destroy());
+  res.once('close', () => {
+    if (!res.writableEnded) proxyRequest.destroy();
+  });
+  req.pipe(proxyRequest);
+}
+
+async function handleStudioProxy(req: Request, res: Response): Promise<void> {
+  try {
+    if (
+      req.path === STUDIO_PROXY_PREFIX &&
+      (req.method === 'GET' || req.method === 'HEAD')
+    ) {
+      const queryIndex = req.originalUrl.indexOf('?');
+      const suffix = queryIndex === -1 ? '' : req.originalUrl.slice(queryIndex);
+      res.redirect(308, `${STUDIO_PROXY_PREFIX}/${suffix}`);
+      return;
+    }
+    const studio = await ensureRemotionStudioUi();
+    if (!studio.running) {
+      res.status(503).type('text/plain').send(
+        studio.error || 'تعذر تشغيل Remotion Studio.',
+      );
+      return;
+    }
+    proxyStudioRequest(req, res);
+  } catch (error) {
+    if (res.headersSent) {
+      res.destroy();
+      return;
+    }
+    res.status(500).json({
+      ok: false,
+      error: error instanceof Error ? error.message : 'تعذر تشغيل Remotion Studio.',
+    });
+  }
+}
+
+function proxyStudioUpgrade(
+  req: http.IncomingMessage,
+  socket: import('node:stream').Duplex,
+  head: Buffer,
+): void {
+  const destroySocket = () => {
+    if (!socket.destroyed) socket.destroy();
+  };
+  socket.on('error', destroySocket);
+  let target: net.Socket | null = null;
+  let closed = false;
+  socket.once('close', () => {
+    closed = true;
+    target?.destroy();
+  });
+
+  const originalUrl = req.url || '/';
+  const host = (req.headers.host || '').trim().toLowerCase();
+  if (!ALLOWED_HOSTS.has(host)) {
+    destroySocket();
+    return;
+  }
+  if (
+    originalUrl !== STUDIO_PROXY_PREFIX &&
+    !originalUrl.startsWith(`${STUDIO_PROXY_PREFIX}/`) &&
+    !originalUrl.startsWith(`${STUDIO_PROXY_PREFIX}?`)
+  ) {
+    destroySocket();
+    return;
+  }
+  const rawOrigin = req.headers.origin || req.headers['sec-websocket-origin'];
+  if (typeof rawOrigin === 'string' && rawOrigin.trim()) {
+    let origin = '';
+    try {
+      origin = new URL(rawOrigin).origin;
+    } catch {
+      origin = '';
+    }
+    if (!ALLOWED_STATE_ORIGINS.has(origin) && !ALLOWED_LOCAL_ORIGINS.has(origin)) {
+      destroySocket();
+      return;
+    }
+  }
+
+  void ensureRemotionStudioUi()
+    .then((studio) => {
+      if (!studio.running || socket.destroyed || closed) {
+        destroySocket();
+        return;
+      }
+      target = net.connect(
+        { host: STUDIO_PROXY_HOST, port: REMOTION_STUDIO_UI_PORT },
+        () => {
+          if (closed || socket.destroyed || !target) {
+            target?.destroy();
+            return;
+          }
+          const lines = [
+            `${req.method || 'GET'} ${studioProxyPath(originalUrl)} HTTP/1.1`,
+          ];
+          const headers = { ...req.headers };
+          for (const name of ['proxy-authenticate', 'proxy-authorization', 'te', 'trailer']) {
+            delete headers[name];
+          }
+          for (const [name, value] of Object.entries(headers)) {
+            if (value === undefined) continue;
+            if (Array.isArray(value)) {
+              for (const item of value) lines.push(`${name}: ${item}`);
+            } else {
+              lines.push(`${name}: ${value}`);
+            }
+          }
+          target.write(`${lines.join('\r\n')}\r\n\r\n`);
+          if (head.length > 0) target.write(head);
+          socket.pipe(target);
+          target.pipe(socket);
+        },
+      );
+      target.on('error', destroySocket);
+    })
+    .catch(() => {
+      destroySocket();
+    });
+}
+
 async function stopRemotionStudioUi(): Promise<{
   ok: boolean;
   running: boolean;
@@ -4049,27 +4596,33 @@ async function stopRemotionStudioUi(): Promise<{
   error?: string;
 }> {
   const port = REMOTION_STUDIO_UI_PORT;
+  studioLifecycleVersion['studio-ui'] += 1;
+  studioReadyCache.delete('studio-ui');
   const tracked = trackedStudioProcess('studio-ui');
   if (isProcessAlive(tracked)) {
     killProcessTree(tracked);
   }
   setTrackedStudioProcess('studio-ui', null);
 
-  const pids = await findPidsOnPort(port);
-  for (const pid of pids) {
-    try {
-      process.kill(pid, 'SIGKILL');
-    } catch {
-      // Process may already be gone.
+  const pids = (await checkPortOpen(port)) ? await findPidsOnPort(port) : [];
+  if (pids.length > 0 && (await checkStudioHttp(port))) {
+    for (const pid of pids) {
+      try {
+        process.kill(pid, 'SIGKILL');
+      } catch {
+        // Process may already be gone.
+      }
     }
   }
 
   for (let attempt = 0; attempt < 20; attempt += 1) {
     if (!(await checkPortOpen(port))) {
+      studioLaunchPromises.delete('studio-ui');
       return { ok: true, running: false, port };
     }
     await new Promise((resolve) => setTimeout(resolve, 250));
   }
+  studioLaunchPromises.delete('studio-ui');
   return {
     ok: false,
     running: await checkPortOpen(port),
@@ -5089,7 +5642,7 @@ function runRemotionRender(
 
     const child = spawn('nice', args, {
       cwd: PROJECT_ROOT,
-      env: { ...process.env },
+      env: buildChildEnv(true),
       stdio: ['ignore', 'pipe', 'pipe'],
       detached: process.platform !== 'win32',
     });
@@ -5562,9 +6115,11 @@ function normalizeAudioSrc(raw: string | undefined): string | undefined {
   return cleaned;
 }
 
-function audioFilePath(audioSrc: string): string {
+function audioFilePath(audioSrc: string): string | null {
   const cleaned = audioSrc.replace(/^\/+/, '').replace(/^audio\//, '');
-  return path.join(AUDIO_DIR, cleaned);
+  if (!cleaned || cleaned.includes('\0') || path.isAbsolute(cleaned)) return null;
+  const candidate = path.resolve(AUDIO_DIR, cleaned);
+  return isPathInside(AUDIO_DIR, candidate) ? candidate : null;
 }
 
 async function applyMeasuredAudioDuration(
@@ -5577,7 +6132,8 @@ async function applyMeasuredAudioDuration(
 ): Promise<number | null> {
   let duration = explicitDuration;
   if ((!duration || duration <= 0) && scene.audioSrc) {
-    duration = await probeAudioDuration(audioFilePath(scene.audioSrc));
+    const audioPath = audioFilePath(scene.audioSrc);
+    duration = audioPath ? await probeAudioDuration(audioPath) : null;
   }
   if (!duration || duration <= 0) return null;
   const frames = Math.max(1, Math.ceil((duration + 0.25) * fps));
@@ -5801,7 +6357,7 @@ async function prepareSceneAudio(
     const cachedAudio = cache.audio[cacheHash];
     if (cachedAudio?.audioSrc) {
       const cachedPath = audioFilePath(cachedAudio.audioSrc);
-      if (fs.existsSync(cachedPath)) {
+      if (cachedPath && fs.existsSync(cachedPath)) {
         scene.audioSrc = cachedAudio.audioSrc;
         if (cachedAudio.wordTimings && cachedAudio.wordTimings.length > 0) {
           scene.wordTimings = cachedAudio.wordTimings;
@@ -5838,8 +6394,9 @@ async function prepareSceneAudio(
     const synthesized = await synthesizeSceneVoice(job, scene, index, onLog);
     if (synthesized) generated += 1;
 
-    const measured = scene.audioSrc
-      ? await probeAudioDuration(audioFilePath(scene.audioSrc))
+    const measuredPath = scene.audioSrc ? audioFilePath(scene.audioSrc) : null;
+    const measured = measuredPath
+      ? await probeAudioDuration(measuredPath)
       : null;
     const applied = await applyMeasuredAudioDuration(
       scene,
@@ -6177,7 +6734,7 @@ function mapDeepSeekModel(requestedModel: string): string {
 }
 
 function normalizeCustomBaseUrl(raw: string): string {
-  const trimmed = raw.trim().replace(/\/+$/, '');
+  const trimmed = cleanCustomProviderBaseUrl(raw);
   if (!trimmed) return '';
   if (/\/chat\/completions$/i.test(trimmed)) return trimmed;
   if (/\/v\d+$/i.test(trimmed)) return `${trimmed}/chat/completions`;
@@ -8878,6 +9435,7 @@ function buildOpenCodeScenePrompt(job: RenderJob): string {
     '- DO NOT use progress-bar, checklist, or generic KPI-card layouts as a fallback scene. A progress bar is allowed only when it represents a genuinely quantitative value from the master prompt. Every scene needs a topic-specific metaphor, diagram, data sculpture, product stage, or editorial composition.',
     `- Scene art-direction amplifier: ${sceneArtDirection(0)}, ${sceneArtDirection(1)}, ${sceneArtDirection(2)} — rotate deliberately so no two consecutive scenes share a skeleton.`,
     '- Every scene — with or without an inline character — must include at least one custom SVG prop, diagram, animated icon, chart, UI mockup, or kinetic typographic composition, plus layered parallax background depth.',
+    '- NEVER use a flat single-color backdrop. The scene root may use props.bgColor as the base underlay, but it must be covered by a rich animated background stack: multi-stop brand gradients, ambient glow orbs, subtle mesh/grid/particle/noise texture, and optional 2.5D parallax planes. Vary this background architecture between consecutive scenes and keep typography/focal elements crisp above it.',
     ...(job.cleanBrollMode
       ? ['- Clean B-Roll: no main headlines/titles/text-only slides, but keep brief essential in-scene labels, chart numbers, axis values, and diagram annotations.']
       : ['- Show 2–5 word kinetic key-phrases synced to the narration; never render a lone isolated word as the main visual.']),
@@ -9043,6 +9601,7 @@ function buildOpenCodeTweakPrompt(job: RenderJob, instruction: string): string {
     ...cleanBrollPromptSection(job.cleanBrollMode),
     ...resolved.promptLines,
     '- Build depth with CSS transforms (translateZ/scale/opacity/blur) on plain divs instead of 2.5D helper components.',
+    '- Preserve or upgrade each targeted scene background into a rich animated stack: multi-stop brand gradients, ambient glow, subtle mesh/grid/particle texture, and gentle parallax. Never leave or introduce a flat single-color background.',
     '',
     allowedTweakImports,
     '- Declare the Props type inline. Never import a shared type from "./index" or "./types".',
@@ -9169,7 +9728,7 @@ async function startServer() {
 
   rehydrateStudioSettingsFromSources();
   ensurePrivateStateDir();
-  for (const stateFile of [SETTINGS_FILE, CURRENT_PROJECT_FILE, USAGE_FILE]) {
+  for (const stateFile of [SETTINGS_FILE, CURRENT_PROJECT_FILE, UI_PREFERENCES_FILE, USAGE_FILE]) {
     if (fs.existsSync(stateFile)) restrictPrivateFile(stateFile);
   }
   if (!fs.existsSync(CURRENT_PROJECT_FILE)) {
@@ -9248,6 +9807,11 @@ async function startServer() {
     }
     next();
   });
+
+  app.all(
+    [STUDIO_PROXY_PREFIX, `${STUDIO_PROXY_PREFIX}/*`],
+    handleStudioProxy,
+  );
 
   app.use(express.json({ limit: '2mb' }));
 
@@ -9334,6 +9898,45 @@ async function startServer() {
     } catch {
       res.json({ dir: path.relative(PROJECT_ROOT, SFX_DIR), files: [], catalog: Array.from(SFX_CATALOG_IDS) });
     }
+  });
+
+  app.get('/api/ui-preferences', (_req: Request, res: Response) => {
+    const preferences = readUiPreferences();
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      ok: true,
+      exists: Boolean(preferences),
+      preferences,
+    });
+  });
+
+  const handleSaveUiPreferences = (req: Request, res: Response) => {
+    const body = (req.body || {}) as {
+      values?: unknown;
+      updatedAt?: unknown;
+      replace?: unknown;
+    };
+    const values = sanitizeUiPreferenceValues(body.values);
+    const updatedAt = Number(body.updatedAt);
+    const store = saveUiPreferences(values, updatedAt, body.replace === true);
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      ok: true,
+      preferences: store,
+    });
+  };
+
+  app.put('/api/ui-preferences', handleSaveUiPreferences);
+  app.post('/api/ui-preferences', handleSaveUiPreferences);
+
+  app.delete('/api/ui-preferences', (_req: Request, res: Response) => {
+    try {
+      fs.rmSync(UI_PREFERENCES_FILE, { force: true });
+    } catch {
+      // Reset is best-effort if the state directory is read-only.
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ok: true });
   });
 
   app.get('/api/settings', (req: Request, res: Response) => {
@@ -9595,7 +10198,11 @@ async function startServer() {
     res.sendFile(filePath);
   });
 
-  app.get('/api/media/state/:file', (req: Request, res: Response) => {
+  app.post('/api/media/state/:file', (req: Request, res: Response) => {
+    if (exportLockIsActive()) {
+      res.status(409).json({ error: 'لا يمكن استعادة جلسة أثناء تصدير نشط.' });
+      return;
+    }
     const name = safeMediaName(req.params.file);
     if (!name || !/\.(mp4|webm|mov|m4v)$/i.test(name)) {
       res.status(400).json({ error: 'اسم ملف الفيديو غير صالح.' });
@@ -9605,6 +10212,16 @@ async function startServer() {
     const statePath = path.resolve(OUT_DIR, stateName);
     if (!isPathInside(OUT_DIR, statePath)) {
       res.status(400).json({ error: 'مسار ملف الحالة غير صالح.' });
+      return;
+    }
+    try {
+      const realStatePath = fs.realpathSync(statePath);
+      if (!isPathInside(OUT_DIR, realStatePath)) {
+        res.status(400).json({ error: 'مسار ملف الحالة غير صالح.' });
+        return;
+      }
+    } catch {
+      res.status(404).json({ error: 'لا توجد حالة مشروع محفوظة لهذا الفيديو.' });
       return;
     }
     const snapshot = readJsonFileSafe(statePath);
@@ -9625,24 +10242,44 @@ async function startServer() {
       record.generatedSources && typeof record.generatedSources === 'object'
         ? (record.generatedSources as Record<string, unknown>)
         : {};
-    let restoredComponents = 0;
+    const restoredSources = new Map<string, string>();
     for (const [componentName, source] of Object.entries(generatedSources)) {
       if (!isValidGeneratedComponentName(componentName) || typeof source !== 'string') {
         continue;
       }
-      try {
-        fs.mkdirSync(GENERATED_DIR, { recursive: true });
+      const sanitized = sanitizeGeneratedTsx(source, componentName, {
+        allowInternalComponents: true,
+      });
+      if (!sanitized.ok) continue;
+      restoredSources.set(componentName, sanitized.code);
+    }
+    let restoredComponents = 0;
+    try {
+      fs.mkdirSync(GENERATED_DIR, { recursive: true });
+      for (const entry of fs.readdirSync(GENERATED_DIR, { withFileTypes: true })) {
+        if (!entry.isFile()) continue;
+        const componentName = entry.name.replace(/\.tsx$/i, '');
+        if (
+          !/\.tsx$/i.test(entry.name) ||
+          !isValidGeneratedComponentName(componentName) ||
+          restoredSources.has(componentName)
+        ) {
+          continue;
+        }
+        fs.rmSync(path.join(GENERATED_DIR, entry.name), { force: true });
+      }
+      for (const [componentName, source] of restoredSources) {
         fs.writeFileSync(
           path.join(GENERATED_DIR, `${componentName}.tsx`),
           source,
           'utf8',
         );
         restoredComponents += 1;
-      } catch {
-        // Best-effort generated scene restoration.
       }
+    } catch {
+      // Best-effort generated scene restoration.
     }
-    if (restoredComponents > 0) syncGeneratedRegistry();
+    syncGeneratedRegistry();
     res.json({
       restoredComponents,
       ok: true,
@@ -9715,8 +10352,20 @@ async function startServer() {
       res.status(400).json({ error: 'اسم الملف غير صالح.' });
       return;
     }
+    const allowedExtension =
+      type === 'video'
+        ? /\.(mp4|webm|mov|m4v)$/i.test(name)
+        : /\.(mp3|wav|ogg|m4a|aac|flac|webm)$/i.test(name);
+    if (!allowedExtension) {
+      res.status(400).json({ error: 'نوع الملف غير صالح لهذا القسم.' });
+      return;
+    }
     const dir = type === 'video' ? OUT_DIR : type === 'sfx' ? SFX_DIR : AUDIO_DIR;
-    const filePath = path.join(dir, name);
+    const filePath = path.resolve(dir, name);
+    if (!isPathInside(dir, filePath)) {
+      res.status(400).json({ error: 'مسار الملف غير صالح.' });
+      return;
+    }
     if (!fs.existsSync(filePath)) {
       res.status(404).json({ error: 'الملف غير موجود.' });
       return;
@@ -9848,46 +10497,6 @@ async function startServer() {
         : {}),
     });
   });
-
-  const handleOpenStudioPage = async (req: Request, res: Response) => {
-    const studio = await ensureRemotionStudioUi();
-    if (!studio.running) {
-      res.status(503);
-      res.setHeader('content-type', 'text/html;charset=utf-8');
-      res.setHeader('cache-control', 'no-store');
-      res.end(
-        `<!doctype html><meta charset="utf-8"><title>Remotion Studio</title>` +
-          `<body style="font-family:system-ui,sans-serif;background:#090d16;color:#E2E8F0;padding:32px">` +
-          `<h1 style="font-size:18px">Remotion Studio is not available</h1>` +
-          `<p style="color:#94A3B8">${escapeHtml(studio.error || 'Could not start Remotion Studio.')}</p>` +
-          `</body>`,
-      );
-      return;
-    }
-    const hostname = req.hostname || 'localhost';
-    const studioUrl = `http://${hostname}:${studio.port}/`;
-    res.setHeader('cache-control', 'no-store');
-    res.setHeader('content-type', 'text/html;charset=utf-8');
-    res.end(
-      `<!doctype html><html lang="en" style="background:#090d16;color-scheme:dark"><head><meta charset="utf-8">` +
-        `<meta name="viewport" content="width=device-width,initial-scale=1"><title>Remotion Studio</title>` +
-        `<style>html,body{margin:0;height:100%;background:#090d16;overflow:hidden;font-family:Cairo,system-ui,sans-serif;color:#e2e8f0}` +
-        `#ze-studio-shell{position:fixed;inset:0;background:#090d16}` +
-        `#ze-studio-frame{position:absolute;inset:0;width:100%;height:100%;border:0;background:#090d16;opacity:0;transition:opacity .28s ease}` +
-        `#ze-studio-loader{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;background:radial-gradient(circle at 50% 35%,rgba(56,189,248,.12),transparent 40%),#090d16;transition:opacity .28s ease}` +
-        `#ze-studio-loader span{font-size:12px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;color:#94a3b8}` +
-        `.ze-studio-spinner{width:36px;height:36px;border-radius:999px;border:3px solid rgba(56,189,248,.18);border-top-color:#38bdf8;border-right-color:rgba(231,123,64,.85);box-shadow:0 0 28px -7px rgba(56,189,248,.6);animation:ze-spin .9s linear infinite}` +
-        `body.ready #ze-studio-frame{opacity:1}body.ready #ze-studio-loader{opacity:0;pointer-events:none}` +
-        `@keyframes ze-spin{to{transform:rotate(360deg)}}` +
-        `@media (prefers-reduced-motion: reduce){.ze-studio-spinner{animation-duration:.01ms!important;animation-iteration-count:1!important}}</style></head>` +
-        `<body><div id="ze-studio-shell"><iframe id="ze-studio-frame" src="${escapeHtml(studioUrl)}" title="Remotion Studio" allow="clipboard-read; clipboard-write; fullscreen" onload="document.body.classList.add('ready')"></iframe>` +
-        `<div id="ze-studio-loader"><div class="ze-studio-spinner"></div><span>Loading Remotion Studio...</span></div></div>` +
-        `<script>setTimeout(function(){document.body.classList.add('ready')},8000)</script></body></html>`,
-    );
-  };
-
-  app.get('/studio', handleOpenStudioPage);
-  app.get('/studio/', handleOpenStudioPage);
 
   const handleGeneratedSceneStatus = (_req: Request, res: Response) => {
     const project = readProjectState();
@@ -10112,7 +10721,9 @@ async function startServer() {
       studioSettings.customProviderName = cleanSettingString(body.customProviderName, 80);
     }
     if (typeof body.customProviderBaseUrl === 'string') {
-      studioSettings.customProviderBaseUrl = cleanSettingString(body.customProviderBaseUrl, 300);
+      studioSettings.customProviderBaseUrl = cleanCustomProviderBaseUrl(
+        cleanSettingString(body.customProviderBaseUrl, 300),
+      );
     }
 
     if (typeof body.aiProvider === 'string' && AI_PROVIDER_IDS.has(body.aiProvider as AiProviderId)) {
@@ -11409,7 +12020,7 @@ async function startServer() {
       '- "visualPrompt": optional custom visual prompt when visualType is "custom"',
       '- "layout": one of "split", "stacked", "overlay", "centered" — never repeat the same layout in two consecutive scenes',
       '- "camera": one of "slow-zoom-in", "slow-zoom-out", "pan-left", "pan-right", "push-in", "static" — vary the camera motion. Zoom moves must stay centered on the frame or focal subject and must never be combined with a sideways pan; use "static" or subtle element motion for full-screen layouts instead of unnecessary zoom.',
-      '- "backgroundPreset": optionally one of "animated-mesh", "kinetic-grid", "floating-orbs", "deep-wave", "particle-field", "editorial-paper", "neon-cyber" — never repeat the same background in consecutive scenes',
+      '- "backgroundPreset": choose one of "animated-mesh", "kinetic-grid", "floating-orbs", "deep-wave", "particle-field", "editorial-paper", "neon-cyber" for EVERY scene. Never leave a flat single-color backdrop, never repeat the same preset in consecutive scenes, and match the preset to the scene mood and brand palette.',
       `- "sfxId": default to "none". Attach any fitting primary SFX from the full installed library when it matches a real visual action: ${SFX_LIBRARY_LIST}. Never use an unsolicited victory chime or fanfare at the very end unless the user prompt explicitly asks for one.`,
       '- "sfxCues": optional array of as many frame-synced cues as the scene needs (no fixed cap), using frameOffset = Math.round(seconds * fps) relative to the scene start, e.g. [{"frameOffset": 12, "sound": "type-tick"}, {"frameOffset": 34, "sound": "pop-soft"}]. Pair cues with concrete beats: text/typing, UI clicks/toggles, chart/data reveals, card/object entrances, camera push/pan peaks, marker/step reveals, impacts, risers, whooshes, and mid-scene transitions. Keep the mix subtle and avoid an unsolicited fanfare at the ending.',
       '- "sfxAt": primary trigger offset in seconds (0.12 to 1.2 only) when sfxId is not "none"; keep it early in the scene with at least 0.5s of breathing room before the end.',
@@ -12625,22 +13236,27 @@ async function startServer() {
       ]
         .filter((value): value is string => typeof value === 'string' && Boolean(value.trim()))
         .map((value) => value.trim());
+      const idTargets: number[] = [];
       for (const requestedId of requestedTargetSceneIds) {
         const byId = scenes.findIndex((scene) => scene.id === requestedId);
-        if (byId >= 0) tweakTargetSceneIndexes.push(byId);
+        if (byId >= 0) idTargets.push(byId);
       }
-      const requestedTargetSceneIndexes = [
-        ...(Array.isArray(body.targetSceneIndexes) ? body.targetSceneIndexes : []),
-        ...(body.targetSceneIndex !== undefined ? [body.targetSceneIndex] : []),
-      ];
-      for (const raw of requestedTargetSceneIndexes) {
-        const requestedIndex = Math.floor(Number(raw));
-        if (
-          Number.isInteger(requestedIndex) &&
-          requestedIndex >= 1 &&
-          requestedIndex <= scenes.length
-        ) {
-          tweakTargetSceneIndexes.push(requestedIndex - 1);
+      if (idTargets.length > 0) {
+        tweakTargetSceneIndexes.push(...idTargets);
+      } else {
+        const requestedTargetSceneIndexes = [
+          ...(Array.isArray(body.targetSceneIndexes) ? body.targetSceneIndexes : []),
+          ...(body.targetSceneIndex !== undefined ? [body.targetSceneIndex] : []),
+        ];
+        for (const raw of requestedTargetSceneIndexes) {
+          const requestedIndex = Math.floor(Number(raw));
+          if (
+            Number.isInteger(requestedIndex) &&
+            requestedIndex >= 1 &&
+            requestedIndex <= scenes.length
+          ) {
+            tweakTargetSceneIndexes.push(requestedIndex - 1);
+          }
         }
       }
       if (fixMode && tweakTargetSceneIndexes.length === 0) {
@@ -13222,7 +13838,15 @@ async function startServer() {
           }
           attachGeneratedComponents(job, true);
           if (targetIndexes.length > 0) {
-            const targetSceneNumbers = targetIndexes.map((index) => index + 1);
+            const targetComponentNames = expectedGeneratedNamesForJob(job);
+            const changedTargetIndexes = targetIndexes.filter((index) => {
+              const componentName = targetComponentNames[index];
+              if (!componentName) return false;
+              const before = generatedSnapshot?.get(`${componentName}.tsx`);
+              const after = readGeneratedComponentSource(componentName);
+              return Boolean(after && after !== before && !after.includes('ZOEDIT_FALLBACK'));
+            });
+            const targetSceneNumbers = changedTargetIndexes.map((index) => index + 1);
             const targetSet = new Set(targetSceneNumbers);
             const previousFallbacks = normalizeFallbackSceneNumbers(
               job.fallbackScenes,
@@ -14202,10 +14826,16 @@ async function startServer() {
     }
   }
 
+  if (!IS_LOOPBACK_BIND) {
+    console.warn(
+      `[security] HOST=${HOST} is not loopback. The dashboard and Remotion Studio will be reachable from other machines; use an SSH tunnel instead whenever possible.`,
+    );
+  }
   dashboardHttpServer = app.listen(PORT, HOST, () => {
     console.log(`Zoedit Studio server listening on http://${HOST}:${PORT}`);
     console.log(`Remotion project: ${PROJECT_ROOT}`);
   });
+  dashboardHttpServer.on('upgrade', proxyStudioUpgrade);
 }
 
 void startServer();

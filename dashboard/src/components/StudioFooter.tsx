@@ -516,7 +516,7 @@ function AboutContent() {
           dir="ltr"
           className="mt-2 overflow-x-auto rounded-lg border border-white/10 bg-[#07090E] px-3 py-2 font-mono text-[10px] leading-relaxed text-sky-200"
         >
-          {'$ ssh -L 4789:127.0.0.1:4789 -L 3333:127.0.0.1:3333 user@your-server-ip'}
+          {'$ ssh -L 4789:127.0.0.1:4789 user@your-server-ip'}
         </pre>
         <p className="mt-3 text-[11px] leading-relaxed text-slate-400">
           {t(
@@ -532,8 +532,8 @@ function AboutContent() {
         </pre>
         <p className="mt-3 text-[11px] leading-relaxed text-slate-400">
           {t(
-            '3. افتح http://localhost:4789 في متصفحك المحلي. يبقى الخادم مرتبطاً بـ 127.0.0.1 للأمان.',
-            '3. Open http://localhost:4789 in your local browser. The server stays bound to 127.0.0.1 for security.'
+            '3. افتح http://localhost:4789 في متصفحك المحلي، ثم /studio/ لفتح Remotion Studio. يبقى الخادم مرتبطاً بـ 127.0.0.1 للأمان.',
+            '3. Open http://localhost:4789 in your local browser, then /studio/ for Remotion Studio. The server stays bound to 127.0.0.1 for security.'
           )}
         </p>
       </div>

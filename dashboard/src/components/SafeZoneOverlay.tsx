@@ -1,7 +1,6 @@
 import {
   Bookmark,
   Camera,
-  ChevronDown,
   Heart,
   MessageCircle,
   MoreVertical,
@@ -15,6 +14,7 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { useI18n } from '../i18n';
+import { SearchableSelect } from './SearchableSelect';
 
 export type SafeZoneMode = 'none' | 'universal' | 'tiktok' | 'reels' | 'shorts';
 
@@ -42,21 +42,20 @@ export function SafeZoneSwitcher({ mode, onChange, disabled = false }: SafeZoneS
   return (
     <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-fuchsia-400/25 bg-[#0B0E14] px-2 py-1 text-[11px] font-semibold text-slate-300">
       <span className="hidden text-slate-400 sm:inline">{t('إطار الجهاز', 'Device frame')}</span>
-      <span className="relative inline-flex items-center">
-        <select
+      <span className="inline-flex min-w-[150px] items-center">
+        <SearchableSelect
+          className="w-full"
+          options={SAFE_ZONE_MODES.map((option) => ({
+            value: option.id,
+            label: t(option.ar, option.en),
+          }))}
           value={mode}
+          onChange={(next) => onChange(next as SafeZoneMode)}
           disabled={disabled}
-          onChange={(event) => onChange(event.target.value as SafeZoneMode)}
-          className="cursor-pointer appearance-none rounded-md border border-white/10 bg-[#141926] py-1 pe-6 ps-2 text-[11px] font-semibold text-slate-100 outline-none transition-colors hover:border-fuchsia-400/40 focus:border-fuchsia-400/60 disabled:cursor-not-allowed disabled:opacity-50"
-          aria-label={t('إطار الجهاز', 'Device frame')}
-        >
-          {SAFE_ZONE_MODES.map((option) => (
-            <option key={option.id} value={option.id} className="bg-[#141926] text-slate-100">
-              {t(option.ar, option.en)}
-            </option>
-          ))}
-        </select>
-        <ChevronDown className="pointer-events-none absolute end-1.5 h-3 w-3 text-slate-400" />
+          ariaLabel={t('إطار الجهاز', 'Device frame')}
+          searchPlaceholder={t('ابحث عن إطار...', 'Search frames...')}
+          triggerClassName="py-1 text-[11px] font-semibold"
+        />
       </span>
     </label>
   );

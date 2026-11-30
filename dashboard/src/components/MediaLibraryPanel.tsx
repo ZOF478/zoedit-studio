@@ -23,6 +23,7 @@ interface MediaLibraryPanelProps {
   sessionToken: string;
   refreshKey?: number;
   onRestoreProject?: (snapshot: RenderProjectSnapshot) => void | Promise<void>;
+  disabled?: boolean;
 }
 
 function formatSize(bytes: number): string {
@@ -42,6 +43,7 @@ export function MediaLibraryPanel({
   sessionToken,
   refreshKey = 0,
   onRestoreProject,
+  disabled = false,
 }: MediaLibraryPanelProps) {
   const { t } = useI18n();
   const [videos, setVideos] = useState<MediaFileInfo[]>([]);
@@ -180,15 +182,19 @@ export function MediaLibraryPanel({
     }
   };
 
+  const resolveMediaUrl = (url: string) =>
+    url.startsWith('/') ? `${apiBaseUrl.replace(/\/api\/?$/, '')}${url}` : url;
+
   const restoreProject = async (file: MediaFileInfo) => {
+    if (disabled || restoringFile !== null) return;
     setError(null);
     setNotice(null);
     setRestoringFile(file.name);
     try {
-      const res = await fetch(
-        file.stateUrl || `${apiBaseUrl}/media/state/${encodeURIComponent(file.name)}`,
-        { headers },
-      );
+      const stateUrl = file.stateUrl
+        ? resolveMediaUrl(file.stateUrl)
+        : `${apiBaseUrl}/media/state/${encodeURIComponent(file.name)}`;
+      const res = await fetch(stateUrl, { method: 'POST', headers });
       const data = (await res.json().catch(() => null)) as
         | { error?: string; snapshot?: RenderProjectSnapshot }
         | null;
@@ -256,7 +262,7 @@ export function MediaLibraryPanel({
               {kind === 'video' ? (
                 <>
                   <a
-                    href={file.url}
+                    href={resolveMediaUrl(file.url)}
                     target="_blank"
                     rel="noreferrer"
                     className="rounded-md border border-white/10 px-2 py-1 text-[10px] text-slate-300 hover:border-sky-400/40 hover:text-slate-100"
@@ -266,7 +272,7 @@ export function MediaLibraryPanel({
                   <button
                     type="button"
                     onClick={() => void restoreProject(file)}
-                    disabled={!file.hasState || restoringFile === file.name}
+                    disabled={disabled || !file.hasState || restoringFile !== null}
                     title={
                       file.hasState
                         ? t('استعادة الجلسة في المحرر', 'Restore this session in the editor')
@@ -282,7 +288,7 @@ export function MediaLibraryPanel({
                     {t('تحميل', 'Load')}
                   </button>
                   <a
-                    href={file.url}
+                    href={resolveMediaUrl(file.url)}
                     download={file.downloadName || file.name}
                     className="inline-flex items-center gap-1 rounded-md border border-emerald-500/30 px-2 py-1 text-[10px] text-emerald-200 hover:bg-emerald-500/10"
                   >

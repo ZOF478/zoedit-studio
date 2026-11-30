@@ -77,6 +77,16 @@ export const CAMERA_MOTION_RULE = [
   '- Content and focal groups must remain inside the top/bottom/left/right safe margins throughout the entire camera move. No camera move may push outer elements off-screen.',
 ].join('\n');
 
+export const DYNAMIC_BACKGROUND_RULES = [
+  '## CINEMATIC DYNAMIC BACKGROUNDS (mandatory — never a flat single-color fill)',
+  '- Every scene must render a rich layered background system. The base `props.bgColor` is only the canvas underlay; never leave it exposed as a plain flat fill.',
+  '- Build at least three full-bleed background layers behind the content: (1) a multi-stop linear or radial gradient derived from the brand background, primary, secondary, and accent colors; (2) soft ambient glow orbs or volumetric light pools with blur/opacity; (3) a subtle animated mesh, geometric grid, grain, wave, particle, or line texture.',
+  '- Add optional 2.5D depth planes using parallax scale/translate/opacity/blur so foreground focal elements separate cleanly from the ambient world. Vary the background architecture between consecutive scenes (animated mesh, kinetic grid, floating orbs, deep wave, particle field, editorial paper, neon cyber) and match the scene mood.',
+  '- Use the active brand palette for every gradient/glow. Keep contrast high and textures low-frequency behind text, charts, and characters; do not place noisy or high-contrast decoration under captions or primary typography.',
+  '- Animate background layers slowly and continuously with damped springs or eased interpolate() drift (gradient position, mesh warp, orb orbit, parallax). Never flicker, strobe, jitter, or use high-frequency sine oscillation.',
+  '- Background layers must be decorative only: pointerEvents: "none", aria-hidden, and never intercept content. Focal content, text, charts, characters, and caption strips must stay crisp, readable, and above the background stack.',
+].join('\n');
+
 export const LAYOUT_VISUAL_QUALITY_CONTRACT = [
   LANGUAGE_NEUTRAL_VISUAL_RULE,
   CONTINUOUS_VECTOR_RULE,
@@ -86,11 +96,12 @@ export const LAYOUT_VISUAL_QUALITY_CONTRACT = [
   NO_FLOATING_CAPTION_OVERLAY_RULE,
   VERTICAL_SAFE_MARGIN_RULE,
   CAMERA_MOTION_RULE,
+  DYNAMIC_BACKGROUND_RULES,
 ].join('\n\n');
 
 export const ABSOLUTEFILL_LAYOUT_RULES = [
   '## ABSOLUTEFILL LAYOUT RULES (mandatory)',
-  '- The scene root MUST be `<AbsoluteFill style={{ width: "100%", height: "100%", display: "flex", alignItems: "center", justifyContent: "center", backgroundColor: props.bgColor, overflow: "hidden", direction: props.isRtl ? "rtl" : "ltr" }}>`. Pin edge elements with position: "absolute" instead of removing the flex centering.',
+  '- The scene root MUST be `<AbsoluteFill style={{ width: "100%", height: "100%", display: "flex", alignItems: "center", justifyContent: "center", backgroundColor: props.bgColor, overflow: "hidden", direction: props.isRtl ? "rtl" : "ltr" }}>`, but `props.bgColor` alone is only the underlay: immediately add 2–4 full-bleed decorative background layers (multi-stop gradients, ambient glow orbs, animated mesh/grid/particle texture, and subtle 2.5D parallax planes) before the content. Pin edge elements with position: "absolute" instead of removing the flex centering.',
   '- Read width/height from useVideoConfig() and prefer percentage/flex layouts so the scene works at 1080x1920, 1920x1080, and 1080x1080.',
   '- Use position: "absolute" layers for decorative motion and keep all text inside a padded content column.',
   '- Use flexbox with gap/justifyContent/alignItems instead of magic pixel offsets, and clamp overflow with maxWidth: "100%".',

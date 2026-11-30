@@ -1,13 +1,8 @@
 import { useEffect, useMemo, useRef } from 'react';
-import {
-  BrainCircuit,
-  KeyRound,
-  Loader2,
-  RefreshCw,
-  Sparkles,
-} from 'lucide-react';
-import { useI18n } from '../i18n';
-import { useProviderModels } from '../hooks/useProviderModels';
+import {BrainCircuit, KeyRound, Loader2, Sparkles} from 'lucide-react';
+import {useI18n} from '../i18n';
+import {useProviderModels} from '../hooks/useProviderModels';
+import {SearchableSelect, type SearchableSelectOption} from './SearchableSelect';
 import type {
   AiModelOption,
   AiProviderId,
@@ -146,19 +141,21 @@ export function AgentDirectorPanel({
             <Sparkles className="h-3.5 w-3.5 text-violet-300" />
             {t('المزود', 'Provider')}
           </span>
-          <select
+          <SearchableSelect
+            options={providers.map<SearchableSelectOption>((provider) => ({
+              value: provider.id,
+              label: provider.label,
+              description: provider.description,
+              badge: provider.configured ? t('جاهز', 'ready') : undefined,
+              keywords: `${provider.id} ${provider.descriptionAr ?? ''}`,
+            }))}
             value={selectedAiProvider}
+            onChange={(next) => onChangeAiProvider(next as AiProviderId)}
             disabled={disabled}
-            onChange={(event) => onChangeAiProvider(event.target.value as AiProviderId)}
-            className="h-9 w-full rounded-lg border border-white/[0.08] bg-[#0B0E14] px-2.5 text-[11px] font-medium text-slate-100 transition-colors hover:border-white/15 focus:border-sky-400 focus:outline-none disabled:cursor-not-allowed disabled:opacity-40"
-          >
-            {providers.map((provider) => (
-              <option key={provider.id} value={provider.id} className="bg-[#10141D]">
-                {provider.label}
-                {provider.configured ? ` · ${t('جاهز', 'ready')}` : ''}
-              </option>
-            ))}
-          </select>
+            placeholder={t('اختر مزوداً', 'Select a provider')}
+            searchPlaceholder={t('ابحث عن مزود...', 'Search providers...')}
+            triggerClassName="h-9 py-0 text-[11px] font-medium"
+          />
         </label>
 
         <div className="min-w-0 space-y-1.5">
@@ -174,37 +171,32 @@ export function AgentDirectorPanel({
                   {t('مزامنة', 'syncing')}
                 </span>
               ) : null}
-              <button
-                type="button"
-                onClick={refresh}
-                disabled={disabled || loading}
-                aria-label={t('تحديث قائمة النماذج', 'Refresh models')}
-                title={t('تحديث قائمة النماذج', 'Refresh models')}
-                className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-transparent text-slate-500 transition-colors hover:border-white/10 hover:bg-white/5 hover:text-slate-200 disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
-              >
-                <RefreshCw className="h-3 w-3" />
-              </button>
             </span>
           </div>
-          <select
+          <SearchableSelect
+            options={modelOptions.map<SearchableSelectOption>((model) => ({
+              value: model.id,
+              label: model.label,
+              description:
+                model.noteAr && model.note
+                  ? t(model.noteAr, model.note)
+                  : model.note ?? model.noteAr,
+              meta: model.id,
+              isFree: model.isFree,
+              keywords: `${model.provider} ${model.providerLabel}`,
+            }))}
             value={selectedModel?.id ?? selectedAiModel}
+            onChange={onChangeAiModel}
             disabled={disabled || modelOptions.length === 0}
-            onChange={(event) => onChangeAiModel(event.target.value)}
-            className="h-9 w-full rounded-lg border border-white/[0.08] bg-[#0B0E14] px-2.5 text-[11px] font-medium text-slate-100 transition-colors hover:border-white/15 focus:border-sky-400 focus:outline-none disabled:cursor-not-allowed disabled:opacity-40"
-          >
-            {modelOptions.length === 0 ? (
-              <option value={selectedAiModel}>
-                {selectedAiModel || t('لا يوجد نموذج', 'No model')}
-              </option>
-            ) : (
-              modelOptions.map((model) => (
-                <option key={model.id} value={model.id} className="bg-[#10141D]">
-                  {model.label}
-                  {model.isFree ? ` · ${t('مجاني', 'free')}` : ''}
-                </option>
-              ))
-            )}
-          </select>
+            placeholder={t('اختر نموذجاً', 'Select a model')}
+            searchPlaceholder={t('ابحث عن نموذج...', 'Search models...')}
+            emptyMessage={t('لا توجد نماذج مطابقة.', 'No matching models.')}
+            pricing
+            loading={loading}
+            onRefresh={refresh}
+            refreshing={loading}
+            triggerClassName="h-9 py-0 text-[11px] font-medium"
+          />
         </div>
 
         {selectedModel?.note ? (

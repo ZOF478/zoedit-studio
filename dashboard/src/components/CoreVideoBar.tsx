@@ -13,6 +13,7 @@ import {
 import { useI18n } from '../i18n';
 import { LanguageSelect } from './LanguageSelect';
 import { ModeInfoPopover } from './ModeInfoPopover';
+import { SearchableSelect } from './SearchableSelect';
 import { WatermarkPositionPicker } from './WatermarkPositionPicker';
 import {
   ASPECT_RATIO_PRESETS,
@@ -259,23 +260,22 @@ export function CoreVideoBar({
 
         <span className="h-5 w-px shrink-0 bg-white/10" />
 
-        <label className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-white/10 bg-[#0B0E14] px-1.5 text-slate-300">
+        <div className="inline-flex h-7 shrink-0 items-center gap-1 text-slate-300">
           <Clock3 className="h-3 w-3 shrink-0 text-sky-300" />
-          <span className="sr-only">{t('المدة', 'Duration')}</span>
-          <select
+          <SearchableSelect
+            className="w-[86px] shrink-0"
+            options={durationOptions.map((option) => ({
+              value: option.id,
+              label: option.id === 'auto' ? t('تلقائي', 'Auto') : option.label,
+            }))}
             value={targetDuration}
+            onChange={(next) => onChangeTargetDuration(next as ExportTargetDuration)}
             disabled={disabled}
-            onChange={(event) => onChangeTargetDuration(event.target.value as ExportTargetDuration)}
-            className="h-6 cursor-pointer appearance-none bg-transparent pe-4 font-mono text-[9px] font-bold text-slate-100 outline-none disabled:cursor-not-allowed disabled:opacity-40"
-            aria-label={t('المدة', 'Duration')}
-          >
-            {durationOptions.map((option) => (
-              <option key={option.id} value={option.id} className="bg-[#10141D] text-slate-100">
-                {option.id === 'auto' ? t('تلقائي', 'Auto') : option.label}
-              </option>
-            ))}
-          </select>
-        </label>
+            ariaLabel={t('المدة', 'Duration')}
+            searchPlaceholder={t('ابحث عن مدة...', 'Search durations...')}
+            triggerClassName="h-6 py-0 font-mono text-[9px] font-bold"
+          />
+        </div>
 
         <span className="h-5 w-px shrink-0 bg-white/10" />
 

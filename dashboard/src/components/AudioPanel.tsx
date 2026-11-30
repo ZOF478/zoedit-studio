@@ -38,6 +38,7 @@ import type {
   VoiceProviderId,
 } from '../types/studio';
 import { CaptionControls } from './CaptionControls';
+import { SearchableSelect, type SearchableSelectOption } from './SearchableSelect';
 
 interface AudioPanelProps {
   voiceover: VoiceoverConfig;
@@ -603,8 +604,8 @@ export function AudioPanel({
               : t('التعليق الصوتي: مغلق', 'Voiceover: OFF')}
           </button>
 
-          <label
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-white/10 bg-[#0B0E14] px-2 py-1 text-[10px] font-semibold text-slate-300"
+          <div
+            className="inline-flex shrink-0 items-center gap-1.5 text-[10px] font-semibold text-slate-300"
             title={t(
               'ما يحدث عند التصدير إذا كان السكربت الصوتي فارغاً',
               'What happens on export when the voiceover script is empty'
@@ -613,31 +614,23 @@ export function AudioPanel({
             <span className="text-slate-500">
               {t('سكربت فارغ:', 'Empty script:')}
             </span>
-            <select
+            <SearchableSelect
+              className="w-[124px] shrink-0"
+              options={[
+                { value: 'ask', label: t('اسألني', 'Ask me') },
+                { value: 'auto', label: t('ولّد تلقائياً', 'Auto-generate') },
+                { value: 'silent', label: t('تابع صامتاً', 'Continue silent') },
+              ]}
               value={emptyScriptPreference}
-              disabled={disabled}
-              aria-label={t(
-                'سلوك السكربت الصوتي الفارغ',
-                'Empty voiceover script behavior'
-              )}
-              onChange={(event) =>
-                onChangeEmptyScriptPreference(
-                  event.target.value as EmptyVoiceoverBehavior
-                )
+              onChange={(next) =>
+                onChangeEmptyScriptPreference(next as EmptyVoiceoverBehavior)
               }
-              className="cursor-pointer rounded bg-transparent text-[10px] font-bold text-sky-200 outline-none disabled:cursor-not-allowed disabled:opacity-40"
-            >
-              <option value="ask" className="bg-[#0E121A] text-slate-100">
-                {t('اسألني', 'Ask me')}
-              </option>
-              <option value="auto" className="bg-[#0E121A] text-slate-100">
-                {t('ولّد تلقائياً', 'Auto-generate')}
-              </option>
-              <option value="silent" className="bg-[#0E121A] text-slate-100">
-                {t('تابع صامتاً', 'Continue silent')}
-              </option>
-            </select>
-          </label>
+              disabled={disabled}
+              ariaLabel={t('سلوك السكربت الصوتي الفارغ', 'Empty voiceover script behavior')}
+              searchPlaceholder={t('ابحث عن سلوك...', 'Search behaviors...')}
+              triggerClassName="py-1 text-[10px] font-bold"
+            />
+          </div>
 
           <button
             type="button"
@@ -708,28 +701,47 @@ export function AudioPanel({
                     <Gauge className="h-3.5 w-3.5 text-sky-300" />
                     {t('إصدار نموذج ElevenLabs', 'ElevenLabs model')}
                   </span>
-                  <select
+                  <SearchableSelect
+                    options={(() => {
+                      const mapped: SearchableSelectOption[] = models.map((model) => ({
+                        value: model.model_id,
+                        label: model.name,
+                        description: localizedModelDescription(model),
+                        meta: model.model_id,
+                        isFree: false,
+                        keywords: `${model.latencyBadge} ${model.qualityBadge} ${
+                          model.languages?.join(' ') ?? ''
+                        }`,
+                      }));
+                      if (
+                        voiceover.modelId &&
+                        !mapped.some((option) => option.value === voiceover.modelId)
+                      ) {
+                        mapped.unshift({
+                          value: voiceover.modelId,
+                          label: voiceover.modelId,
+                          meta: voiceover.modelId,
+                          isFree: false,
+                        });
+                      }
+                      return mapped;
+                    })()}
                     value={voiceover.modelId}
-                    disabled={disabled}
-                    onChange={(event) =>
-                      onChangeVoiceover({ ...voiceover, modelId: event.target.value })
+                    onChange={(modelId) =>
+                      onChangeVoiceover({ ...voiceover, modelId })
                     }
-                    className="w-full rounded-lg border border-white/10 bg-[#10141D] px-2.5 py-1.5 text-[11px] text-slate-100 focus:border-sky-400 focus:outline-none disabled:cursor-not-allowed disabled:opacity-40"
-                  >
-                    {!models.some((model) => model.model_id === voiceover.modelId) ? (
-                      <option value={voiceover.modelId}>{voiceover.modelId}</option>
-                    ) : null}
-                    {models.map((model) => (
-                      <option
-                        key={model.model_id}
-                        value={model.model_id}
-                        title={localizedModelDescription(model)}
-                        className="bg-[#10141D]"
-                      >
-                        {model.name}
-                      </option>
-                    ))}
-                  </select>
+                    disabled={disabled}
+                    placeholder={t('اختر إصدار النموذج', 'Select model version')}
+                    searchPlaceholder={t('ابحث في نماذج ElevenLabs...', 'Search ElevenLabs models...')}
+                    emptyMessage={t('لا توجد نماذج مطابقة.', 'No matching models.')}
+                    pricing
+                    loading={modelsLoading}
+                    onRefresh={() => {
+                      void loadModels();
+                    }}
+                    refreshing={modelsLoading}
+                    triggerClassName="py-1.5 text-[11px]"
+                  />
                 </label>
                 <button
                   type="button"
@@ -847,87 +859,125 @@ export function AudioPanel({
                 <label className="sr-only" htmlFor="voice-language-filter">
                   {t('اللغة', 'Language')}
                 </label>
-                <select
-                  id="voice-language-filter"
+                <SearchableSelect
+                  className="w-full"
+                  options={[
+                    { value: 'all', label: t('اللغة: الكل', 'Language: All') },
+                    ...languageOptions.map((option) => ({
+                      value: option,
+                      label: option,
+                    })),
+                  ]}
                   value={effectiveLanguage}
-                  disabled={disabled}
-                  onChange={(event) =>
+                  onChange={(next) =>
                     updateFilters({
-                      language: event.target.value,
+                      language: next,
                       followVideoLanguage: false,
                     })
                   }
-                  className="w-full rounded-lg border border-white/10 bg-[#10141D] px-2 py-1.5 text-[10px] text-slate-200 focus:border-sky-400 focus:outline-none disabled:cursor-not-allowed disabled:opacity-40"
-                >
-                  <option value="all">{t('اللغة: الكل', 'Language: All')}</option>
-                  {languageOptions.map((option) => (
-                    <option key={option} value={option}>
-                      {option}
-                    </option>
-                  ))}
-                </select>
+                  disabled={disabled}
+                  ariaLabel={t('اللغة', 'Language')}
+                  searchPlaceholder={t('ابحث عن لغة...', 'Search languages...')}
+                  triggerClassName="py-1.5 text-[10px]"
+                />
 
                 <label className="sr-only" htmlFor="voice-accent-filter">
                   {t('اللكنة', 'Accent')}
                 </label>
-                <select
-                  id="voice-accent-filter"
+                <SearchableSelect
+                  className="w-full"
+                  options={[
+                    { value: 'all', label: t('اللكنة: الكل', 'Accent: All') },
+                    ...accentOptions.map((option) => ({
+                      value: option,
+                      label: option,
+                    })),
+                  ]}
                   value={filters.accent}
+                  onChange={(next) => updateFilters({ accent: next })}
                   disabled={disabled}
-                  onChange={(event) => updateFilters({ accent: event.target.value })}
-                  className="w-full rounded-lg border border-white/10 bg-[#10141D] px-2 py-1.5 text-[10px] text-slate-200 focus:border-sky-400 focus:outline-none disabled:cursor-not-allowed disabled:opacity-40"
-                >
-                  <option value="all">{t('اللكنة: الكل', 'Accent: All')}</option>
-                  {accentOptions.map((option) => (
-                    <option key={option} value={option}>
-                      {option}
-                    </option>
-                  ))}
-                </select>
+                  ariaLabel={t('اللكنة', 'Accent')}
+                  searchPlaceholder={t('ابحث عن لكنة...', 'Search accents...')}
+                  triggerClassName="py-1.5 text-[10px]"
+                />
 
                 <label className="sr-only" htmlFor="voice-gender-filter">
                   {t('نوع الجنس', 'Gender')}
                 </label>
-                <select
-                  id="voice-gender-filter"
+                <SearchableSelect
+                  className="w-full"
+                  options={[
+                    { value: 'all', label: t('نوع الجنس: الكل', 'Gender: All') },
+                    { value: 'male', label: t('ذكر', 'Male') },
+                    { value: 'female', label: t('أنثى', 'Female') },
+                    { value: 'neutral', label: t('محايد', 'Neutral') },
+                  ]}
                   value={filters.gender}
-                  disabled={disabled}
-                  onChange={(event) =>
+                  onChange={(next) =>
                     updateFilters({
-                      gender: event.target.value as VoiceFilterPreferences['gender'],
+                      gender: next as VoiceFilterPreferences['gender'],
                     })
                   }
-                  className="w-full rounded-lg border border-white/10 bg-[#10141D] px-2 py-1.5 text-[10px] text-slate-200 focus:border-sky-400 focus:outline-none disabled:cursor-not-allowed disabled:opacity-40"
-                >
-                  <option value="all">{t('نوع الجنس: الكل', 'Gender: All')}</option>
-                  <option value="male">{t('ذكر', 'Male')}</option>
-                  <option value="female">{t('أنثى', 'Female')}</option>
-                  <option value="neutral">{t('محايد', 'Neutral')}</option>
-                </select>
+                  disabled={disabled}
+                  ariaLabel={t('نوع الجنس', 'Gender')}
+                  searchPlaceholder={t('ابحث...', 'Search...')}
+                  triggerClassName="py-1.5 text-[10px]"
+                />
               </div>
 
               <div className="flex items-center gap-1.5">
-                <select
+                <SearchableSelect
+                  className="min-w-0 flex-1"
+                  options={(() => {
+                    const mapped: SearchableSelectOption[] = optionVoices.map((voice) => {
+                      const languages = voiceLanguages(voice);
+                      const description = [
+                        genderLabel(voice.gender, t),
+                        voice.accent && voice.accent !== 'Standard' ? voice.accent : '',
+                        languages.slice(0, 2).join(' / '),
+                        voice.category,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ');
+                      return {
+                        value: voice.voice_id,
+                        label: voice.name,
+                        description,
+                        meta: voice.voice_id,
+                        isFree: voice.provider === 'edge' || voice.provider === 'piper',
+                        badge:
+                          provider === 'piper' && voice.installed
+                            ? t('مثبّت', 'installed')
+                            : undefined,
+                        keywords: `${voice.name} ${voice.gender} ${voice.accent} ${voice.tone ?? ''} ${languages.join(' ')}`,
+                      };
+                    });
+                    if (
+                      voiceover.voiceId &&
+                      !mapped.some((option) => option.value === voiceover.voiceId)
+                    ) {
+                      mapped.unshift({
+                        value: voiceover.voiceId,
+                        label: voiceover.voiceId,
+                        meta: voiceover.voiceId,
+                        isFree: provider === 'edge' || provider === 'piper',
+                      });
+                    }
+                    return mapped;
+                  })()}
                   value={voiceover.voiceId}
+                  onChange={(voiceId) => onChangeVoiceover({ ...voiceover, voiceId })}
                   disabled={disabled || optionVoices.length === 0}
-                  onChange={(event) =>
-                    onChangeVoiceover({ ...voiceover, voiceId: event.target.value })
-                  }
-                  aria-label={t('اختيار الصوت', 'Select voice')}
-                  className="min-w-0 flex-1 rounded-lg border border-white/10 bg-[#10141D] px-2.5 py-1.5 text-[11px] text-slate-100 focus:border-sky-400 focus:outline-none disabled:cursor-not-allowed disabled:opacity-40"
-                >
-                  {optionVoices.length === 0 ? (
-                    <option value={voiceover.voiceId}>{voiceover.voiceId}</option>
-                  ) : (
-                    optionVoices.map((voice) => (
-                      <option key={voice.voice_id} value={voice.voice_id} className="bg-[#10141D]">
-                        {voice.name} · {genderLabel(voice.gender, t)}
-                        {voice.accent && voice.accent !== 'Standard' ? ` · ${voice.accent}` : ''}
-                        {provider === 'piper' && voice.installed ? t(' · مثبّت', ' · installed') : ''}
-                      </option>
-                    ))
-                  )}
-                </select>
+                  placeholder={t('اختر صوتاً', 'Select a voice')}
+                  searchPlaceholder={t('ابحث عن صوت...', 'Search voices...')}
+                  emptyMessage={t('لا توجد أصوات مطابقة.', 'No matching voices.')}
+                  pricing
+                  loading={loadingVoices}
+                  onRefresh={() => onRefreshVoices({ refresh: true })}
+                  refreshing={loadingVoices}
+                  ariaLabel={t('اختيار الصوت', 'Select voice')}
+                  triggerClassName="py-1.5 text-[11px]"
+                />
                 <button
                   type="button"
                   onClick={() => void handlePlayPreview()}

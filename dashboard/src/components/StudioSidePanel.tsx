@@ -260,6 +260,7 @@ export function StudioSidePanel({
           sessionToken={sessionToken}
           refreshKey={historyKey}
           onRestoreProject={onRestoreProject}
+          disabled={disabled}
         />
       ) : null}
       </div>
