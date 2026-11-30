@@ -478,6 +478,24 @@ function AboutContent() {
         </p>
         <p className="mt-3 text-[12px] leading-relaxed text-slate-300">
           {t(
+            'للتحديث لاحقاً من أي مجلد:',
+            'To update later from any directory:'
+          )}
+        </p>
+        <pre
+          dir="ltr"
+          className="mt-2 overflow-x-auto rounded-lg border border-white/10 bg-[#07090E] px-3 py-2 font-mono text-[10px] leading-relaxed text-emerald-200"
+        >
+          {'$ zoedit-studio update'}
+        </pre>
+        <p className="mt-2 text-[11px] leading-relaxed text-slate-400">
+          {t(
+            'يحتفظ التحديث بإعداداتك المحلية وفيديوهات out/، ويعيد بناء التطبيق وتحديث الأمر العالمي تلقائياً.',
+            'The updater preserves local preferences and out/ videos, then rebuilds the app and refreshes the global command automatically.'
+          )}
+        </p>
+        <p className="mt-3 text-[12px] leading-relaxed text-slate-300">
+          {t(
             '2. شغّل Zoedit Studio (اختر إعدادك):',
             '2. Launch Zoedit Studio (choose your setup):'
           )}

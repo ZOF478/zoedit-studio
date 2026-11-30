@@ -104,6 +104,11 @@ AI-directed motion graphics studio built on React and Remotion.
 
 Usage:
   zoedit-studio [options]
+  zoedit-studio update
+
+Commands:
+  update            Safely pull the latest release, reinstall dependencies,
+                    rebuild the dashboard, and refresh the global command
 
 Options:
   --port <number>   Dashboard port (default: ${DEFAULT_PORT})
@@ -115,6 +120,7 @@ Options:
 
 Examples:
   zoedit-studio
+  zoedit-studio update
   zoedit-studio --port 4800
   zoedit-studio --open
   zoedit-studio --no-open
@@ -807,8 +813,177 @@ function shutdown(code) {
   });
 }
 
+function printUpdateHelp() {
+  console.log(`zoedit-studio update
+
+Safely update Zoedit Studio from the official main branch.
+
+The update command:
+  1. Aborts if core source files have uncommitted changes.
+  2. Resets only runtime-generated files: src/data.json and src/generated/.
+  3. Runs: git pull --ff-only origin main
+  4. Installs dependencies, rebuilds the app, and refreshes the global CLI.
+  5. Preserves ~/.zoedit-studio/ preferences and out/ exports.
+
+Usage:
+  zoedit-studio update
+`);
+}
+
+function runGit(args, capture = false) {
+  const result = spawnSync('git', args, {
+    cwd: PROJECT_ROOT,
+    encoding: 'utf8',
+    stdio: capture ? ['ignore', 'pipe', 'pipe'] : 'inherit',
+    env: {
+      ...process.env,
+      GIT_TERMINAL_PROMPT: '0',
+      GCM_INTERACTIVE: 'Never',
+    },
+    windowsHide: true,
+  });
+  if (result.error) {
+    if (result.error.code === 'ENOENT') {
+      fail('git is required to update. Install Git, then run `zoedit-studio update` again.');
+    }
+    fail(`could not run git: ${result.error.message}`);
+  }
+  return result;
+}
+
+function runUpdateStep(label, command, args, options = {}) {
+  console.log(`zoedit-studio: ${label}...`);
+  const result = options.npm
+    ? runNpmSync(args, { cwd: PROJECT_ROOT, stdio: 'inherit', ...options })
+    : spawnSync(command, args, {
+        cwd: options.cwd ?? PROJECT_ROOT,
+        stdio: 'inherit',
+        env: { ...process.env, ...(options.env ?? {}) },
+        windowsHide: true,
+      });
+  if (result.error) {
+    fail(`${label} failed: ${result.error.message}`);
+  }
+  if (result.status !== 0) {
+    fail(`${label} failed (exit ${result.status ?? 'unknown'}).`);
+  }
+}
+
+function runUpdate() {
+  const inside = runGit(['rev-parse', '--is-inside-work-tree'], true);
+  if (inside.status !== 0 || inside.stdout.trim() !== 'true') {
+    fail('updates require a Git clone of Zoedit Studio. Reinstall with `npm install -g .` from a cloned repository.');
+  }
+
+  const status = runGit(
+    [
+      'status',
+      '--porcelain',
+      '--untracked-files=all',
+      '--',
+      '.',
+      ':(exclude)src/data.json',
+      ':(exclude)src/generated',
+      ':(exclude)src/generated/**',
+    ],
+    true,
+  );
+  if (status.status !== 0) {
+    fail('could not read the Git working tree status. Run `git status` manually and try again.');
+  }
+  const coreChanges = status.stdout.trim();
+  if (coreChanges) {
+    console.error('zoedit-studio: uncommitted changes were found outside src/data.json and src/generated/:');
+    console.error(coreChanges);
+    fail(
+      'aborting update to protect your edits. Commit or stash these changes, then run `zoedit-studio update` again.',
+    );
+  }
+
+  const branchResult = runGit(['rev-parse', '--abbrev-ref', 'HEAD'], true);
+  const branch = branchResult.status === 0 ? branchResult.stdout.trim() : '';
+  if (branch !== 'main') {
+    fail(
+      `you are on branch "${branch || 'detached HEAD'}". Switch to main with \`git switch main\`, or run \`git pull --ff-only origin main\` manually from your custom branch.`,
+    );
+  }
+
+  console.log('zoedit-studio: resetting runtime-generated scenes...');
+  runGit(['reset', '--quiet', 'HEAD', '--', 'src/data.json', 'src/generated']);
+  runGit(['checkout', '--', 'src/data.json', 'src/generated']);
+  runGit(['clean', '-fd', '--', 'src/generated']);
+
+  console.log('zoedit-studio: pulling the latest version from origin/main...');
+  const pull = runGit(['pull', '--ff-only', 'origin', 'main']);
+  if (pull.status !== 0) {
+    fail(
+      'could not update from GitHub. Check your internet connection and that origin/main is reachable, then retry. If you use a fork or custom remote, run `git pull --ff-only origin main` manually.',
+    );
+  }
+
+  const localEnv = {
+    npm_config_global: 'false',
+    npm_config_prefix: PROJECT_ROOT,
+    npm_config_production: 'false',
+  };
+  runUpdateStep('installing project dependencies', 'npm', ['install', '--no-audit', '--no-fund', '--loglevel=error'], {
+    npm: true,
+    cwd: PROJECT_ROOT,
+    env: { ...localEnv, ZOEDIT_SKIP_DASHBOARD_INSTALL: '1' },
+  });
+  runUpdateStep(
+    'installing dashboard dependencies',
+    'npm',
+    ['install', '--prefix', DASHBOARD_DIR, '--legacy-peer-deps', '--include=dev', '--no-audit', '--no-fund', '--loglevel=error'],
+    {
+      npm: true,
+      cwd: PROJECT_ROOT,
+      env: { ...localEnv, npm_config_prefix: DASHBOARD_DIR },
+    },
+  );
+  runUpdateStep('building the Remotion project', 'npm', ['run', 'build'], {
+    npm: true,
+    cwd: PROJECT_ROOT,
+    env: localEnv,
+  });
+  runUpdateStep('building the dashboard', 'npm', ['--prefix', DASHBOARD_DIR, 'run', 'build'], {
+    npm: true,
+    cwd: PROJECT_ROOT,
+    env: { ...localEnv, npm_config_prefix: DASHBOARD_DIR },
+  });
+  runUpdateStep('refreshing the global zoedit-studio command', 'npm', ['install', '-g', '.'], {
+    npm: true,
+    cwd: PROJECT_ROOT,
+    env: {
+      npm_config_production: 'false',
+    },
+  });
+
+  const version = readVersion();
+  const state = readRuntimeState();
+  console.log('');
+  console.log(`  Zoedit Studio updated to v${version}.`);
+  if (state && isProcessRunning(state.serverPid)) {
+    console.log('  A dashboard instance is currently running. Stop it and restart with `zoedit-studio`.');
+  }
+  console.log('');
+}
+
 async function main() {
-  const options = parseArgs(process.argv.slice(2));
+  const argv = process.argv.slice(2);
+  if (argv[0] === 'update') {
+    if (argv.slice(1).includes('--help') || argv.slice(1).includes('-h')) {
+      printUpdateHelp();
+      return;
+    }
+    if (argv.length > 1) {
+      fail('the update command does not accept extra options (try `zoedit-studio update --help`).');
+    }
+    runUpdate();
+    return;
+  }
+
+  const options = parseArgs(argv);
 
   if (options.help) {
     printHelp();

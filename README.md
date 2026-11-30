@@ -158,6 +158,33 @@ Run it from any folder. The CLI resolves the project, `.env`, dashboard, and Rem
 
 3. **Open `http://localhost:4789` in your local browser.** The CLI prints the exact tunnel command for your server, including the detected IP. Remotion Studio is proxied at `http://localhost:4789/studio/`, so only the dashboard port needs forwarding.
 
+### Updating Zoedit Studio
+
+Update from any directory with one command:
+
+```bash
+zoedit-studio update
+```
+
+The updater resolves the installation directory automatically, aborts if you have uncommitted core source edits, resets only runtime-generated scenes (`src/data.json` and `src/generated/`), then runs `git pull --ff-only origin main`. It reinstalls dependencies, rebuilds the dashboard/Remotion project, and refreshes the global `zoedit-studio` command. Your `~/.zoedit-studio/` preferences and `out/` exported videos are never touched. Restart any running dashboard afterward.
+
+Manual fallback if you prefer to update yourself:
+
+```bash
+cd /path/to/zoedit-studio
+git switch main
+git restore --source=HEAD --worktree src/data.json src/generated
+git clean -fd -- src/generated
+git pull --ff-only origin main
+npm install
+npm --prefix dashboard install --legacy-peer-deps --include=dev
+npm run build
+npm --prefix dashboard run build
+npm install -g .
+```
+
+If the repository was installed from a fork or custom remote, update that remote/branch first, or run the equivalent `git pull --ff-only` command manually.
+
 ### CLI options & troubleshooting
 
 | Flag | Default | Description |
@@ -167,6 +194,7 @@ Run it from any folder. The CLI resolves the project, `.env`, dashboard, and Rem
 | `--open` | off | Force-open the browser even when an SSH session is detected. |
 | `--help`, `-h` | — | Print usage, flags, and examples. |
 | `--version`, `-v` | — | Print the installed version (currently `1.3.3`). |
+| `update` | — | Safely pull the latest `main`, reinstall, rebuild, and refresh the global CLI. |
 
 The CLI reuses an already-running Zoedit Studio instance and automatically reclaims stale Zoedit Studio listeners. Remotion Studio runs on an internal loopback port (`3333`–`3353`, never exposed directly) and is fully proxied at `/studio/` through the dashboard port, including HTTP, API calls, live events, and WebSockets. The dashboard is served at `/`; open `/studio/` to launch Remotion Studio.
 

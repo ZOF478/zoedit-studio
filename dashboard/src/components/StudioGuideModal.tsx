@@ -7,6 +7,7 @@ import {
   Layers,
   Mic,
   MonitorPlay,
+  RefreshCw,
   Scale,
   ShieldCheck,
   Sparkles,
@@ -358,6 +359,25 @@ export function StudioGuideModal({ open, onClose, onOpenInfoModal }: StudioGuide
                     )}
                   </Bullet>
                 </ul>
+              </SectionCard>
+
+              <SectionCard
+                icon={<RefreshCw className="h-3.5 w-3.5" />}
+                title={t('تحديث Zoedit Studio', 'Updating Zoedit Studio')}
+                tone="sky"
+              >
+                <p>
+                  {t(
+                    'حدّث من أي مجلد بأمر واحد. يحتفظ التحديث بإعداداتك ومشاهدك المصدّرة، ويعيد بناء لوحة التحكم والتطبيق.',
+                    'Update from any directory with one command. Your preferences and exported videos are preserved while the dashboard and app are rebuilt.'
+                  )}
+                </p>
+                <pre
+                  dir="ltr"
+                  className="mt-2 overflow-x-auto rounded-lg border border-white/10 bg-[#07090E] px-2.5 py-2 font-mono text-[10px] leading-relaxed text-sky-200"
+                >
+                  {'$ zoedit-studio update'}
+                </pre>
               </SectionCard>
             </div>
           ) : (
