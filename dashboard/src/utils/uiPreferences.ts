@@ -1,8 +1,25 @@
 const UI_PREFERENCES_ENDPOINT = '/api/ui-preferences';
 const UI_PREFERENCES_META_KEY = 'zoedit-studio-ui-prefs-meta-v1';
 const RESET_PENDING_KEY = 'zoedit-studio-reset-pending-v1';
-const PREFERENCE_PREFIXES = ['zoedit-studio-', 'zof-studio-'];
-const TRANSIENT_KEYS = new Set([RESET_PENDING_KEY, UI_PREFERENCES_META_KEY]);
+const UI_PREFERENCE_SUFFIXES = [
+  'lang',
+  'master-prompt-v1',
+  'voiceover-script-v1',
+  'video-idea-v1',
+  'voiceover-empty-pref-v1',
+  'active-palette-v1',
+  'sfx-v1',
+  'depth-25d-v1',
+  'respect-safe-zone-v1',
+  'caption-settings-v1',
+  'workspace-layout-v2',
+  'workspace-settings-v1',
+  'notification-banner-dismissed-v1',
+];
+const PERSISTED_PREFERENCE_KEYS = new Set([
+  ...UI_PREFERENCE_SUFFIXES.map((suffix) => `zoedit-studio-${suffix}`),
+  ...UI_PREFERENCE_SUFFIXES.map((suffix) => `zof-studio-${suffix}`),
+]);
 const SYNC_POLL_MS = 750;
 const SYNC_DEBOUNCE_MS = 250;
 const MAX_RETRY_MS = 15_000;
@@ -21,10 +38,7 @@ type UiPreferencesResponse = {
 let replaceOnNextSave = false;
 
 function isPersistedPreferenceKey(key: string): boolean {
-  return (
-    PREFERENCE_PREFIXES.some((prefix) => key.startsWith(prefix)) &&
-    !TRANSIENT_KEYS.has(key)
-  );
+  return PERSISTED_PREFERENCE_KEYS.has(key);
 }
 
 function sortedValues(values: Record<string, string>): Record<string, string> {

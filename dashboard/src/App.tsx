@@ -5,7 +5,6 @@ import { CoreVideoBar } from './components/CoreVideoBar';
 import { EditorTimeline, type TimelineScene } from './components/EditorTimeline';
 import { PanelResizeHandle } from './components/PanelResizeHandle';
 import { MainPreviewPanel } from './components/MainPreviewPanel';
-import { NotificationPermissionBanner } from './components/NotificationPermissionBanner';
 import { QuickTweakPanel } from './components/QuickTweakPanel';
 import { RenderMonitorPanel } from './components/RenderMonitorPanel';
 import { StudioGuideModal } from './components/StudioGuideModal';
@@ -2813,26 +2812,18 @@ export default function App() {
         balancesLoading={usageTracker.loadingUsage || usageTracker.loadingBalances}
         onRefreshBalances={() => void usageTracker.refreshAll()}
         disabled={isRendering}
+        notificationPermission={notificationPermission}
+        notificationBannerDismissed={notificationBannerDismissed}
+        onEnableNotifications={() => void handleEnableNotifications()}
+        onDismissNotificationBanner={() => {
+          setNotificationBannerDismissed(true);
+          try {
+            window.localStorage.setItem(NOTIFICATION_BANNER_DISMISSED_KEY, 'true');
+          } catch {
+            // Dismissal persistence is best-effort in private mode.
+          }
+        }}
       />
-
-      {!notificationBannerDismissed ? (
-        <div className="shrink-0 px-2 pt-2">
-          <div className="ms-auto w-full max-w-md">
-            <NotificationPermissionBanner
-              permission={notificationPermission}
-              onEnable={() => void handleEnableNotifications()}
-              onDismiss={() => {
-                setNotificationBannerDismissed(true);
-                try {
-                  window.localStorage.setItem(NOTIFICATION_BANNER_DISMISSED_KEY, 'true');
-                } catch {
-                  // Dismissal persistence is best-effort in private mode.
-                }
-              }}
-            />
-          </div>
-        </div>
-      ) : null}
 
       <div className="flex h-9 shrink-0 items-center gap-1 border-b border-white/8 bg-[#080B11] px-2 lg:hidden">
         {mobilePanes.map((pane) => {

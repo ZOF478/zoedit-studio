@@ -13,6 +13,8 @@ import {
 } from 'lucide-react';
 import { useI18n } from '../i18n';
 import { APP_VERSION } from '../version';
+import { NotificationPermissionBanner } from './NotificationPermissionBanner';
+import type { NotificationPermissionState } from '../utils/notifications';
 
 interface TopHeaderProps {
   onOpenSettings: () => void;
@@ -31,6 +33,10 @@ interface TopHeaderProps {
   balancesLoading?: boolean;
   onRefreshBalances?: () => void;
   disabled?: boolean;
+  notificationPermission: NotificationPermissionState;
+  notificationBannerDismissed: boolean;
+  onEnableNotifications: () => void;
+  onDismissNotificationBanner: () => void;
 }
 
 function formatUsd(value: number | null | undefined): string {
@@ -61,6 +67,10 @@ export function TopHeader({
   balancesLoading,
   onRefreshBalances,
   disabled = false,
+  notificationPermission,
+  notificationBannerDismissed,
+  onEnableNotifications,
+  onDismissNotificationBanner,
 }: TopHeaderProps) {
   const { lang, setLang, t } = useI18n();
 
@@ -111,6 +121,14 @@ export function TopHeader({
             {voiceoverEnabled ? t('صوت مفعّل', 'Voice ON') : t('صوت مغلق', 'Voice OFF')}
           </span>
         </button>
+
+        {!notificationBannerDismissed ? (
+          <NotificationPermissionBanner
+            permission={notificationPermission}
+            onEnable={onEnableNotifications}
+            onDismiss={onDismissNotificationBanner}
+          />
+        ) : null}
 
         <span
           className="hidden h-8 shrink-0 items-center gap-1.5 rounded-lg border border-emerald-400/25 bg-emerald-500/8 px-2 text-[10px] font-semibold text-emerald-100 sm:inline-flex"

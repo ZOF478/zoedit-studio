@@ -1679,22 +1679,32 @@ interface UiPreferencesStore {
   values: Record<string, string>;
 }
 
-const UI_PREFERENCE_TRANSIENT_KEYS = new Set([
-  'zoedit-studio-reset-pending-v1',
-  'zoedit-studio-ui-prefs-meta-v1',
+const UI_PREFERENCE_SUFFIXES = [
+  'lang',
+  'master-prompt-v1',
+  'voiceover-script-v1',
+  'video-idea-v1',
+  'voiceover-empty-pref-v1',
+  'active-palette-v1',
+  'sfx-v1',
+  'depth-25d-v1',
+  'respect-safe-zone-v1',
+  'caption-settings-v1',
+  'workspace-layout-v2',
+  'workspace-settings-v1',
+  'notification-banner-dismissed-v1',
+];
+const UI_PREFERENCE_ALLOWED_KEYS = new Set([
+  ...UI_PREFERENCE_SUFFIXES.map((suffix) => `zoedit-studio-${suffix}`),
+  ...UI_PREFERENCE_SUFFIXES.map((suffix) => `zof-studio-${suffix}`),
 ]);
-const UI_PREFERENCE_KEY_PATTERN = /^(?:zoedit-studio-|zof-studio-)[a-zA-Z0-9._-]{1,160}$/;
 
 function sanitizeUiPreferenceValues(raw: unknown): Record<string, string> {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
   const values: Record<string, string> = {};
   let totalBytes = 0;
   for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
-    if (
-      !UI_PREFERENCE_KEY_PATTERN.test(key) ||
-      UI_PREFERENCE_TRANSIENT_KEYS.has(key) ||
-      typeof value !== 'string'
-    ) {
+    if (!UI_PREFERENCE_ALLOWED_KEYS.has(key) || typeof value !== 'string') {
       continue;
     }
     totalBytes += Buffer.byteLength(value, 'utf8');
@@ -9776,6 +9786,18 @@ async function startServer() {
 
   rehydrateStudioSettingsFromSources();
   ensurePrivateStateDir();
+  const persistedUiPreferences = readUiPreferences();
+  if (persistedUiPreferences) {
+    try {
+      saveUiPreferences(
+        persistedUiPreferences.values,
+        persistedUiPreferences.updatedAt,
+        true,
+      );
+    } catch {
+      // A read-only state directory must not block startup.
+    }
+  }
   for (const stateFile of [SETTINGS_FILE, CURRENT_PROJECT_FILE, UI_PREFERENCES_FILE, USAGE_FILE]) {
     if (fs.existsSync(stateFile)) restrictPrivateFile(stateFile);
   }
