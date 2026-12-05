@@ -360,6 +360,59 @@ function formatLibraryLine(library: InstalledLibrary, includeDescription: boolea
   return `- \`${library.name}@${library.version}\` [${library.category}]${description}`;
 }
 
+export function buildIconAndBrandPrompt(): string {
+  const inventory = getLibraryInventory();
+  const installed = new Map(
+    inventory.libraries.map((library) => [library.name, library]),
+  );
+  const hasIconify = installed.has('@iconify/react');
+  const hasSimpleIcons = installed.has('simple-icons');
+  const hasLucide = installed.has('lucide-react');
+  const hasPhosphor = installed.has('@phosphor-icons/react');
+  const iconPackages = [
+    hasIconify ? `\`@iconify/react@${installed.get('@iconify/react')?.version}\`` : '',
+    hasSimpleIcons ? `\`simple-icons@${installed.get('simple-icons')?.version}\`` : '',
+    hasLucide ? `\`lucide-react@${installed.get('lucide-react')?.version}\`` : '',
+    hasPhosphor
+      ? `\`@phosphor-icons/react@${installed.get('@phosphor-icons/react')?.version}\``
+      : '',
+  ].filter(Boolean);
+
+  const lines = [
+    '## ICON & BRAND-MARK SYSTEM (mandatory — exact installed packages)',
+    iconPackages.length > 0
+      ? `Installed icon/brand packages: ${iconPackages.join(', ')}.`
+      : 'No icon package was discovered — use inline SVG only as a last resort.',
+  ];
+
+  if (hasIconify) {
+    lines.push(
+      '- PRIMARY ICON SOURCE: `@iconify/react`. Import `{ Icon }` and render real vector icons: `import { Icon } from "@iconify/react";` then `<Icon icon="simple-icons:huawei" width={48} height={48} color={props.accentColor} />`.',
+      '- BRAND / STORE / SOCIAL MARKS: always use `simple-icons:*` or `logos:*` exact IDs. Examples: `<Icon icon="simple-icons:huawei" />`, `<Icon icon="logos:google-play-icon" />`, `<Icon icon="logos:apple-app-store" />`, `<Icon icon="logos:whatsapp-icon" />`, `<Icon icon="simple-icons:youtube" />`, `<Icon icon="logos:facebook" />`.',
+      '- REFINED UI ICONS: use `solar:*` or `ph:*` Iconify sets for polished product UI: `<Icon icon="solar:book-2-bold-duotone" />`, `<Icon icon="solar:map-point-wave-bold-duotone" />`, `<Icon icon="ph:chart-line-up-duotone" />`, `<Icon icon="ph:device-mobile-speaker-duotone" />`.',
+      '- The Iconify runtime resolver is an allowed installed component even though literal external URLs are banned. NEVER hand-write `https://api.iconify.design` or any other URL in scene code.',
+      '- NEVER draw a primitive hand-coded SVG icon, shopping bag, crescent, globe, storefront, phone, or company mark when Iconify has the exact icon. Guessed hand-drawn brand marks are a hard failure.',
+      '- Use ONE icon family per cluster. Do not mix Iconify brand marks with unrelated hand-drawn approximations inside the same row or card.',
+    );
+  }
+
+  if (hasLucide) {
+    lines.push(
+      '- `lucide-react` is installed for crisp generic UI, navigation, tech, and business glyphs. Use it for neutral icons, not for official brand/store marks.',
+    );
+  }
+  if (hasPhosphor) {
+    lines.push(
+      '- `@phosphor-icons/react` is installed for duotone/multi-weight editorial UI icons. Use `weight="duotone"` for hero card icons and a lighter/regular weight for supporting icons; keep a single icon family per cluster.',
+    );
+  }
+  lines.push(
+    '- Prefer an exact Iconify id over a local `SmartIcon` keyword lookup. Use `<SmartIcon query="..." brand />` only when a brand keyword genuinely has no known Iconify id; never use it to replace a known exact mark such as Huawei, Google Play, or the App Store.',
+    '- Every icon must be crisp, correctly proportioned, and sized with integer pixels. Never stretch an icon, clip its glyph, or wrap a transparent brand logo in an opaque rectangle.',
+  );
+  return lines.join('\n');
+}
+
 export function buildInstalledLibrariesPrompt(): string {
   const inventory = getLibraryInventory();
   const sceneCategories = new Map<LibraryCategory, InstalledLibrary[]>();
@@ -413,6 +466,8 @@ export function buildInstalledLibrariesPrompt(): string {
     '- Prefer the package whose category and description best match the visual job. Never assume a library is unavailable just because it is not named in an example.',
     '- Do not import dashboard-only, server-only, tooling, or Node builtin packages into scene files. Only the scene-runtime package list above is allowed.',
     '- Import each package from its real public entry point and use TypeScript-safe types. Do not invent exports; use the documented API of the installed version.',
+    '',
+    buildIconAndBrandPrompt(),
   ].join('\n');
 }
 
@@ -420,5 +475,5 @@ export function buildSceneImportRule(): string {
   const names = getScenePackageNames();
   return `- Import ONLY from these installed scene packages: ${names
     .map((name) => `"${name}"`)
-    .join(', ')}, and local modules under "./" or "../components/". Never import dashboard/server/tooling packages, Node builtins, or SFX/transition components. Declare the Props type inline.`;
+    .join(', ')}, and local modules under "./" or "../components/". Never import dashboard/server/tooling packages, Node builtins, or transition packages. Local components such as "../components/SceneSfx", "../components/SmartIcon", and "../components/StickmanRig" are allowed. Declare the Props type inline.`;
 }

@@ -48,12 +48,14 @@ import {
   SFX_SOFT_MOOD,
   SILENT_SFX_BY_TYPE,
   SILENT_SFX_CALM,
+  buildSfxCodePrompt,
   buildSfxLibraryPrompt,
 } from './generation/sfxRules';
 import {
   CHARACTER_POLICY_PROMPT,
   GROUNDED_MOTION_PROMPT,
   HIGH_CRAFT_2D_MOTION_PROMPT,
+  HIGH_CRAFT_VISUAL_SYSTEM_PROMPT,
   ICONS_AND_CHARACTERS_PROMPT,
   MINIMAL_EXPRESSION_PROMPT,
   SMART_STICKMAN_ACTING_PROMPT,
@@ -7333,6 +7335,16 @@ async function requestCustomSceneCode(options: {
       .filter((value): value is string => Boolean(value && value.trim()))
       .join(' '),
   );
+  const userAssetPromptLines = buildUserAssetPromptLines(options.userAssets || []);
+  const sfxCueSummary =
+    scene.sfxCues && scene.sfxCues.length > 0
+      ? scene.sfxCues
+          .map(
+            (cue) =>
+              `${cue.sound}@${Math.round(cue.frameOffset)}f (composition-owned)`,
+          )
+          .join(', ')
+      : 'none';
   const systemPrompt = [
     'You are a senior Remotion + React engineer writing a single self-contained TSX scene component.',
     'Return ONLY the complete TSX module. No markdown fences, no commentary.',
@@ -7346,19 +7358,22 @@ async function requestCustomSceneCode(options: {
       : []),
     buildSceneImportRule(),
     buildInstalledLibrariesPrompt(),
+    HIGH_CRAFT_VISUAL_SYSTEM_PROMPT,
     HIGH_CRAFT_2D_MOTION_PROMPT,
     SMART_STICKMAN_ACTING_PROMPT,
     MINIMAL_EXPRESSION_PROMPT,
     GROUNDED_MOTION_PROMPT,
     CHARACTER_POLICY_PROMPT,
     buildNonOverlapRules(36),
+    buildSfxCodePrompt(),
     ...(localMapPrompt ? [localMapPrompt, ''] : []),
+    ...(userAssetPromptLines.length > 0 ? [...userAssetPromptLines, ''] : []),
     'The file must export exactly one named component: ' + componentName + '.',
     'Use this exact Props shape:',
     'type Props = { primaryColor: string; primaryOnColor: string; accentColor: string; accentOnColor: string; accentOnSurfaceColor: string; secondaryColor: string; secondaryOnColor: string; surfaceColor: string; surfaceOnColor: string; surfaceAltColor: string; surfaceAltOnColor: string; surfaceBorderColor: string; bgColor: string; textColor: string; mutedColor: string; characterBody: string; characterFace: string; characterAccent: string; characterShadow: string; isRtl: boolean; language: string; title?: string; text?: string; keywords?: string[]; data?: Record<string, unknown>; durationInFrames: number; showCharacter?: boolean; };',
     'Animate continuously across the entire durationInFrames with useCurrentFrame(), useVideoConfig(), spring(), and interpolate(). Never leave a static frame.',
-    'The composition owns the voiceover and SFX. Never render or import any SFX component.',
-    'Use the dynamically discovered installed libraries above for icons, maps, charts, shapes, animation, typography, and data. Use the internal StickmanRig for standard human action; a clean inline SVG stickman is allowed only for precise emotional micro-acting. Draw only capabilities that no installed library covers.',
+    `The composition owns the voiceover, captions, transitions, and any pre-curated cues (${sfxCueSummary}). Do not duplicate those. You may add subtle in-scene Audio accents from local public/sfx when a concrete visual event deserves one; keep volume low and never render voiceover or captions.`,
+    'Use the dynamically discovered installed libraries above for icons, maps, charts, shapes, animation, typography, and data. Brand/store/social marks must use @iconify/react Icon with exact simple-icons/logos ids. Use the internal StickmanRig for standard human action; a clean inline SVG stickman is allowed only for precise emotional micro-acting. Draw only capabilities that no installed library covers.',
     ...(options.masterPrompt
       ? [
           '',
@@ -8638,15 +8653,17 @@ ${headingBlock}
               const kenBurns = 1 + progress * 0.045;
               return (
                 <div key={asset.src} style={{ width: "100%", maxWidth: screenshots.length > 1 ? 520 : 900, opacity: shotEnter, transform: "rotateX(" + (tilt - 2) + "deg) rotateY(" + (props.isRtl ? tilt : -tilt) + "deg) translateY(" + (1 - shotEnter) * 40 + "px) scale(" + (0.92 + shotEnter * 0.08) + ")", transformStyle: "preserve-3d" }}>
-                  <div style={{ borderRadius: 26, overflow: "hidden", background: props.surfaceColor, border: "1.5px solid " + props.surfaceBorderColor, boxShadow: "0 42px 110px rgba(0,0,0,0.55), 0 0 0 1px " + props.accentColor + "22 inset" }}>
+                  <div style={{ borderRadius: 26, overflow: "hidden", background: props.surfaceColor, border: "1.5px solid " + props.surfaceBorderColor, boxShadow: "0 42px 110px rgba(0,0,0,0.55), 0 0 0 1px " + props.accentColor + "22 inset", backdropFilter: "blur(18px) saturate(1.35)" }}>
                     <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "14px 20px", background: props.surfaceAltColor, borderBottom: "1px solid " + props.accentColor + "33" }}>
                       {[0, 1, 2].map((dot) => (
                         <div key={"dot-" + dot} style={{ width: 12, height: 12, borderRadius: 999, background: dot === 0 ? props.accentColor : props.mutedColor, opacity: dot === 0 ? 0.9 : 0.45 }} />
                       ))}
-                      <div style={{ flex: 1, height: 24, borderRadius: 999, background: props.surfaceColor, border: "1px solid " + props.secondaryColor + "44" }} />
+                      <div style={{ flex: 1, height: 30, borderRadius: 999, background: props.surfaceColor, border: "1px solid " + props.secondaryColor + "44", display: "flex", alignItems: "center", padding: "0 14px", color: props.mutedColor, fontSize: 15, fontWeight: 700, overflow: "hidden", whiteSpace: "nowrap", textOverflow: "ellipsis", direction: "ltr" }}>
+                        {asset.note || "product preview"}
+                      </div>
                     </div>
                     <div style={{ padding: 12, background: props.bgColor }}>
-                      <Img src={staticFile(asset.src)} style={{ width: "100%", maxHeight: 620, objectFit: "contain", borderRadius: 16, transform: "scale(" + kenBurns + ")" }} />
+                      <Img src={staticFile(asset.src)} style={{ width: "100%", maxHeight: 620, objectFit: "contain", borderRadius: 16, transform: "scale(" + kenBurns + ") translateY(" + ((progress - 0.5) * -14) + "px)" }} />
                     </div>
                   </div>
                 </div>
@@ -8943,55 +8960,73 @@ function sanitizeGeneratedSceneFiles(names: string[]): {
   return { changed, broken };
 }
 
-function planAssetShowcasePlacements(
-  sceneCount: number,
-  assets: UserAssetPayload[],
-): Array<{ index: number; assets: UserAssetPayload[] }> {
-  if (assets.length === 0 || sceneCount <= 0) return [];
-  const placements = new Map<number, UserAssetPayload[]>();
-  const used = new Set<number>();
-  const add = (index: number, items: UserAssetPayload[]) => {
-    if (items.length === 0) return;
-    const existing = placements.get(index) || [];
-    placements.set(index, [...existing, ...items]);
-    used.add(index);
-  };
-  const logos = assets.filter((asset) => asset.role === 'logo');
-  const screenshots = assets.filter((asset) => asset.role === 'screenshot');
+const NEGATIVE_SCENE_PATTERN =
+  /(problem|pain|clutter|chaos|mess|overwhelm|frustrat|annoy|distract|advert|spam|noise|before|mistake|warning|risk|struggle|tired|waste|confus|broken|fail|slow|سئمت|مشكل|فوضى|ازدحام|إعلان|اعلان|مزعج|إزعاج|ازعاج|متعب|صعب|ضياع|خطأ|أخطاء|تحذير|خطر|فشل|بطيء|مزدحم)/i;
 
-  if (logos.length > 0) {
-    add(0, [logos[0]]);
-    if (logos.length > 1) {
-      const outro = sceneCount > 1 ? sceneCount - 1 : 0;
-      add(outro, logos.slice(1));
-    }
+function sceneLooksNegative(scene: RenderScenePayload | undefined): boolean {
+  if (!scene) return false;
+  const copy = [
+    scene.title,
+    scene.narration,
+    scene.visualLabel,
+    scene.visualValue,
+    scene.customCodeBrief,
+    scene.visualPrompt,
+    ...(scene.visualKeywords || []),
+  ]
+    .filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
+    .join(' ');
+  return NEGATIVE_SCENE_PATTERN.test(copy);
+}
+
+function preferredBrandRevealIndex(scenes: RenderScenePayload[]): number {
+  if (scenes.length === 0) return 0;
+  const firstPositive = scenes.findIndex((scene) => !sceneLooksNegative(scene));
+  return firstPositive >= 0 ? firstPositive : 0;
+}
+
+function preferredHeroOutroIndex(scenes: RenderScenePayload[]): number {
+  if (scenes.length === 0) return 0;
+  for (let index = scenes.length - 1; index >= 0; index -= 1) {
+    if (!sceneLooksNegative(scenes[index])) return index;
   }
+  return scenes.length - 1;
+}
 
-  if (screenshots.length > 0) {
-    const middle = Math.floor(sceneCount / 2);
-    const candidates: number[] = [];
-    for (let offset = 0; offset < sceneCount; offset += 1) {
-      for (const candidate of [middle + offset, middle - offset, offset]) {
-        if (candidate >= 0 && candidate < sceneCount && !candidates.includes(candidate)) {
-          candidates.push(candidate);
-        }
+function preferredFeatureIndexes(
+  scenes: RenderScenePayload[],
+  excluded: Set<number>,
+): number[] {
+  const middle = Math.floor(scenes.length / 2);
+  const ordered: number[] = [];
+  for (let offset = 0; offset < scenes.length; offset += 1) {
+    for (const candidate of [middle + offset, middle - offset]) {
+      if (
+        candidate >= 0 &&
+        candidate < scenes.length &&
+        !ordered.includes(candidate)
+      ) {
+        ordered.push(candidate);
       }
     }
-    const freeCandidates = candidates.filter((index) => !used.has(index));
-    for (const shot of screenshots) {
-      const nextIndex = freeCandidates.shift();
-      if (nextIndex !== undefined) {
-        add(nextIndex, [shot]);
-      } else if (placements.size > 0) {
-        const firstIndex = Array.from(placements.keys())[0];
-        add(firstIndex, [shot]);
-      } else {
-        add(0, [shot]);
-      }
-    }
   }
+  const positive = ordered.filter(
+    (index) => !excluded.has(index) && !sceneLooksNegative(scenes[index]),
+  );
+  if (positive.length > 0) return positive;
+  const remaining = ordered.filter((index) => !excluded.has(index));
+  return remaining.length > 0 ? remaining : ordered;
+}
 
-  return Array.from(placements.entries()).map(([index, items]) => ({ index, assets: items }));
+function assetFilenamesInSource(source: string | null | undefined): Set<string> {
+  const result = new Set<string>();
+  if (!source) return result;
+  const pattern = /user-assets\/[a-f0-9-]{36}\.(?:png|jpe?g|webp|svg)/gi;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(source)) !== null) {
+    result.add(match[0].split('/')[1]);
+  }
+  return result;
 }
 
 function ensureUserAssetsRendered(job: RenderJob): {
@@ -9001,38 +9036,87 @@ function ensureUserAssetsRendered(job: RenderJob): {
   const assets = job.userAssets || [];
   if (assets.length === 0) return { injected: [], stillMissing: [] };
   const names = expectedGeneratedNamesForJob(job);
-  const allSources = names
-    .map((name) => readGeneratedSceneSource(name))
-    .filter((source): source is string => Boolean(source))
-    .join('\n');
-  const missing = assets.filter((asset) => !allSources.includes(asset.filename));
-  if (missing.length === 0) return { injected: [], stillMissing: [] };
+  const sources = names.map((name) => readGeneratedSceneSource(name));
+  const byFilename = new Map(assets.map((asset) => [asset.filename, asset]));
+  const brandRevealIndex = preferredBrandRevealIndex(job.scenes);
+  const heroOutroIndex = preferredHeroOutroIndex(job.scenes);
+  const featureIndexes = preferredFeatureIndexes(
+    job.scenes,
+    new Set([brandRevealIndex, heroOutroIndex]),
+  );
+  const logos = assets.filter((asset) => asset.role === 'logo');
+  const screenshots = assets.filter((asset) => asset.role === 'screenshot');
+  const pending = new Map<number, UserAssetPayload[]>();
+  const addPending = (index: number, asset: UserAssetPayload) => {
+    if (index < 0 || index >= names.length) return;
+    const existing = pending.get(index) || [];
+    if (!existing.some((item) => item.filename === asset.filename)) {
+      pending.set(index, [...existing, asset]);
+    }
+  };
+
+  if (job.scenes.length === 1) {
+    for (const asset of assets) {
+      if (!assetFilenamesInSource(sources[0]).has(asset.filename)) {
+        addPending(0, asset);
+      }
+    }
+  } else {
+    for (const logo of logos) {
+      if (!assetFilenamesInSource(sources[brandRevealIndex]).has(logo.filename)) {
+        addPending(brandRevealIndex, logo);
+      }
+      if (!assetFilenamesInSource(sources[heroOutroIndex]).has(logo.filename)) {
+        addPending(heroOutroIndex, logo);
+      }
+    }
+
+    const featureTargets =
+      featureIndexes.length > 0 ? featureIndexes : [brandRevealIndex, heroOutroIndex];
+    let cursor = 0;
+    for (const shot of screenshots) {
+      const alreadyFeatured = featureTargets.some((index) =>
+        assetFilenamesInSource(sources[index]).has(shot.filename),
+      );
+      if (alreadyFeatured) continue;
+      const target = featureTargets[cursor % featureTargets.length];
+      addPending(target, shot);
+      cursor += 1;
+    }
+  }
 
   const injected: UserAssetPayload[] = [];
   const failed: UserAssetPayload[] = [];
-  const placements = planAssetShowcasePlacements(job.scenes.length, missing);
-  for (const placement of placements) {
-    const name = names[placement.index] || names[0];
-    if (!name) {
-      failed.push(...placement.assets);
+  for (const [index, missingAssets] of pending.entries()) {
+    const name = names[index];
+    const scene = job.scenes[index];
+    if (!name || !scene) {
+      failed.push(...missingAssets);
       continue;
     }
+    const existingFilenames = assetFilenamesInSource(sources[index]);
+    const existingAssets = Array.from(existingFilenames)
+      .map((filename) => byFilename.get(filename))
+      .filter((asset): asset is UserAssetPayload => Boolean(asset));
+    const assetsToShow = [
+      ...existingAssets,
+      ...missingAssets.filter((asset) => !existingFilenames.has(asset.filename)),
+    ];
     const written = writeGeneratedComponentFile(
       name,
-      buildAssetShowcaseSceneSource(name, placement.assets, placement.index, {
+      buildAssetShowcaseSceneSource(name, assetsToShow, index, {
         cleanBrollMode: job.cleanBrollMode,
       }),
       { allowInternalComponents: true, allowHostAssets: true },
     );
     if (written.ok) {
-      const scene = job.scenes[placement.index];
-      if (scene) {
-        scene.generatedComponent = name;
-        scene.visualType = 'custom-tsx';
-      }
-      injected.push(...placement.assets);
+      scene.generatedComponent = name;
+      scene.visualType = 'custom-tsx';
+      injected.push(
+        ...missingAssets.filter((asset) => !existingFilenames.has(asset.filename)),
+      );
     } else {
-      failed.push(...placement.assets);
+      failed.push(...missingAssets);
     }
   }
   return { injected, stillMissing: failed };
@@ -9216,6 +9300,7 @@ function buildOpenCodeScenePrompt(job: RenderJob): string {
     surfaceColor: job.brandKit.secondaryColor,
     moodText: job.scenes.map((scene) => scene.title).join(' '),
   });
+  const userAssetPromptLines = buildUserAssetPromptLines(job.userAssets || []);
   const characterMomentIndices = new Set<number>();
   if (job.scenes.length > 0) {
     characterMomentIndices.add(0);
@@ -9267,7 +9352,7 @@ function buildOpenCodeScenePrompt(job: RenderJob): string {
           '- Render exactly one cohesive, high-impact motion-graphics scene (Scene1.tsx) derived directly from the MASTER PROMPT. Do not split the idea across multiple files.',
           '- Build a complete three-act arc inside the single scene: a bold entrance in the first 20% of props.durationInFrames, a sustained main-action sequence for the middle 55–65%, and a graceful exit ease over the final 10 frames.',
           '- Choreograph at least three distinct visual beats (hook reveal, mechanism/action, payoff) with staggered springs, continuous idle motion, and clear state changes. Never hold a static frame.',
-          '- The composition owns all audio and SFX. Never import or render an SFX component; focus on silent visual pacing and inline SVG motion beats.',
+          '- The composition owns the voiceover, captions, and transitions. You may add subtle in-scene Audio accents from local public/sfx at low volume when a visual beat deserves one; never render voiceover or captions.',
           '- Make the scene read as a finished short-form visual even with no narration or captions: kinetic key-phrases and animated graphics must carry the full message.',
         ]
       : [
@@ -9275,7 +9360,7 @@ function buildOpenCodeScenePrompt(job: RenderJob): string {
           `- Plan ${job.scenes.length} distinct visual beats directly from the MASTER PROMPT, distributed evenly across the total duration already listed below.`,
           '- Keep each scene focused on ONE core visual idea with a crisp entrance, a sustained main action, and a gentle exit ease over its final 10 frames. Never overload a single scene with complex multi-step choreography.',
           '- Keep the story flowing scene-to-scene without narration: kinetic key-phrases, diagrams, and visual metaphors must communicate the full idea.',
-          '- The composition owns all audio and SFX. Never import or render an SFX component; keep each beat visually self-sufficient with inline SVG motion.',
+          '- The composition owns the voiceover, captions, and transitions. You may add subtle in-scene Audio accents from local public/sfx at low volume; keep each beat visually self-sufficient and never render voiceover or captions.',
         ]
     : [];
 
@@ -9353,6 +9438,8 @@ function buildOpenCodeScenePrompt(job: RenderJob): string {
     '',
     ICONS_AND_CHARACTERS_PROMPT,
     '',
+    HIGH_CRAFT_VISUAL_SYSTEM_PROMPT,
+    '',
     HIGH_CRAFT_2D_MOTION_PROMPT,
     '',
     STICKMAN_RIG_PROMPT,
@@ -9367,6 +9454,7 @@ function buildOpenCodeScenePrompt(job: RenderJob): string {
     '',
     buildInstalledLibrariesPrompt(),
     '',
+    ...(userAssetPromptLines.length > 0 ? [...userAssetPromptLines, ''] : []),
     ...(localMapPrompt ? [localMapPrompt, ''] : []),
     '## SPEED CONTRACT — DO NOT INSPECT THE CODEBASE',
     '- NEVER read, print, copy, or reference `.env` files, `.env.*`, `.zoedit-studio`, settings/auth files, API keys, tokens, or credentials. Never place secrets in generated code or logs.',
@@ -9580,7 +9668,8 @@ function buildOpenCodeTweakPrompt(job: RenderJob, instruction: string): string {
       ]
     : [];
   const { width, height } = aspectDimensions(job.aspectRatio);
-  const allowedTweakImports = `${buildSceneImportRule()} Prefer "../components/StickmanRig" for human action. Declare the Props type inline; never import a shared type or SFX component.`;
+  const userAssetPromptLines = buildUserAssetPromptLines(job.userAssets || []);
+  const allowedTweakImports = `${buildSceneImportRule()} Prefer "../components/StickmanRig" for human action. Declare the Props type inline; never import a shared type.`;
   const tweakHardConstraints = [
     '## HARD CONSTRAINT LOCK — TOP-BAR SETTINGS (must stay exact)',
     `- durationSeconds: ${Number(job.scenes.reduce((total, scene) => total + scene.durationSec, 0).toFixed(2))} across the existing scene files.`,
@@ -9622,6 +9711,8 @@ function buildOpenCodeTweakPrompt(job: RenderJob, instruction: string): string {
     '',
     buildInstalledLibrariesPrompt(),
     '',
+    HIGH_CRAFT_VISUAL_SYSTEM_PROMPT,
+    '',
     HIGH_CRAFT_2D_MOTION_PROMPT,
     '',
     SMART_STICKMAN_ACTING_PROMPT,
@@ -9630,6 +9721,7 @@ function buildOpenCodeTweakPrompt(job: RenderJob, instruction: string): string {
     '',
     GROUNDED_MOTION_PROMPT,
     '',
+    ...(userAssetPromptLines.length > 0 ? [...userAssetPromptLines, ''] : []),
     ...(localMapPrompt ? [localMapPrompt, ''] : []),
     buildSfxLibraryPrompt(job.fps),
     '',
@@ -9653,7 +9745,7 @@ function buildOpenCodeTweakPrompt(job: RenderJob, instruction: string): string {
       : []),
     '- Never stamp one boilerplate skeleton across scenes: keep each scene\'s focal placement and composition architecture distinct and custom-directed (full-bleed type, split-screen, centered camera motion, icon beat, data-first chart, or clean B-Roll).',
     `- Preserve the caption direction exactly: style ${captionStyleDisplayName(job.captionAnimationStyle)}; pill ${job.captionColors.background}; base text ${job.captionColors.text}; active highlight ${job.captionColors.highlight}. Never hardcode different caption colors.`,
-    '- Keep the multi-beat choreography: staggered spring entrances delayed by `index * 12` frames and continuous idle motion. The composition owns all SFX; never import or render an SFX component.',
+    '- Keep the multi-beat choreography: staggered spring entrances delayed by `index * 12` frames and continuous idle motion. The composition owns the voiceover, captions, transitions, and pre-curated SFX cues; you may add subtle in-scene Audio accents from local public/sfx at low volume without duplicating those.',
     '- If a character is present, reserve a dedicated character zone (a fixed column or corner pinned with `left: 60` or `right: 60`) and keep typography/cards in a separate zone with dark translucent backing. Never place the stickman behind or on top of main text, a text pill, badge, card, or caption.',
     '- Use the dynamically discovered icon/map/chart/shape libraries above and StickmanRig for standard human action; a clean inline SVG stickman is allowed only for precise emotional micro-acting that the rig cannot express.',
     ...cleanBrollPromptSection(job.cleanBrollMode),
@@ -12058,6 +12150,8 @@ async function startServer() {
       'Creative direction is mandatory: every scene must feel visually different. Do not repeat the same visualType, pose, layout, or camera move twice in a row.',
       'Language-neutral visual quality is mandatory: plan the SAME structured cards, icon badges, chart/diagram density, layered motion, and visual hierarchy for every language. Only localize visible strings; never simplify the design because the language is Arabic, Hebrew, Hindi, or another non-Latin script.',
       'Assign each micro-scene a visual composition and a step-by-step animated beat that matches the exact insight being spoken. Use comparison-box for contrasts, generative-scene with flow/cycle motifs for processes and loops, step-timeline for sequences, stat-number for data, warning-card for mistakes, and cta for the action step.',
+      'Visual craft is mandatory in every scene plan: describe realistic UI cards/sheets/device screens with readable domain micro-content, layered depth and glass surfaces. NEVER plan empty wireframes, skeleton loaders, blank gray bars, thin empty circles, or placeholder rows. Problem/clutter beats must plan genuine overlapping pop-ups/badges/notifications with real microcopy that visibly shatter or dissolve into particles as the solution arrives.',
+      'Brand/store/social marks in the plan must be represented by real Iconify ids (`simple-icons:*` / `logos:*`), and refined UI glyphs by `solar:*` / `ph:*`; never plan a hand-drawn approximation of a real brand mark.',
       visualStyle === 'smart-mix'
         ? 'For AI Smart Mix, set "showCharacter" per scene: true only when an expressive faceless character genuinely helps the emotional beat; false when data, flow, comparison, or pure motion graphics communicate better.'
         : visualStyle === 'stickman'
@@ -12382,10 +12476,10 @@ async function startServer() {
       'Hook: open with a bold, specific tension or surprising claim immediately — no generic introduction.',
       'Narrative flow: move from tension to a concrete mechanism or demonstration, then land a clear takeaway.',
       'Scene plan: 5–7 distinct beats with one idea each; label every beat explicitly with "SCENE 1 —", "SCENE 2 —", "SCENE 3 —" so the scene splitter can preserve each beat.',
-      'Visual scene descriptions: rich custom motion graphics, layered parallax, topic-specific SVG diagrams, precise charts, and smooth spring choreography. Avoid generic cards, progress bars, and repeated skeletons.',
+      'Visual scene descriptions: rich custom motion graphics, layered parallax, topic-specific SVG diagrams, precise charts, and smooth spring choreography. Real UI surfaces need readable micro-content and glass depth, never empty wireframes, skeleton loaders, or gray placeholder bars. Avoid generic cards, progress bars, and repeated skeletons.',
       'On-screen text ideas: short, concrete phrases attached to each visual or diagram — never floating caption-style strips or lower-center pills.',
       'Pacing: energetic, readable, and continuous — every scene needs an entrance, an idle beat, and a state change.',
-      'Asset handling: if uploaded logos are present, reveal them in the intro or outro; if screenshots are present, show them in a dedicated glassmorphic UI showcase. Never omit an uploaded asset.',
+      'Asset handling: uploaded logos must appear only in a positive brand-reveal beat AND the positive hero outro (never in a problem/pain/clutter/negative scene), rendered via the exact uploaded file. Uploaded screenshots must appear in feature/benefit scenes inside sleek glassmorphic device frames. Never omit an uploaded asset and never replace it with a hand-drawn mark.',
     ].join('\n');
 
   const handleGenerateMasterPrompt = async (req: Request, res: Response) => {
@@ -12442,9 +12536,11 @@ async function startServer() {
       '- A scene-by-scene beat sheet with one distinct visual idea per scene and no repeated layout skeleton.',
       '- EXPLICIT SCENE MARKERS: every beat must start on a new line with "SCENE 1 —", "SCENE 2 —", "SCENE 3 —" (continuing in order) so the renderer can split each beat into its own Scene{N}.tsx file. Never hide multiple beats inside one paragraph.',
       '- Visual direction: topic-specific metaphors, diagrams, data visualization, kinetic typography, layered parallax, continuous motion, and deliberate color usage.',
+      '- Visual craft is mandatory: describe realistic, layered UI/product surfaces with readable domain micro-content, not empty wireframes, skeleton loaders, blank gray bars, placeholder rows, or thin empty circles. Problem/clutter beats must describe genuine overlapping pop-ups/badges/notifications with real microcopy that shatter or dissolve into particles.',
+      '- Brand/store/social marks must be called out as real Iconify ids (`simple-icons:*` / `logos:*`), with refined UI glyphs from `solar:*` / `ph:*`; never describe a hand-drawn approximation of a real brand mark.',
       '- Hard prohibition on generic progress-bar/checklist/KPI-card filler unless the idea is genuinely about measurement.',
       '- On-screen text ideas: short, concrete phrases that belong to each visual diagram, title, or structured element — never floating caption-style strips or lower-center pills.',
-      '- Asset handling: uploaded logos get an intro/outro hero reveal; uploaded screenshots get a dedicated glassmorphic UI showcase. Never omit an uploaded asset.',
+      '- Asset handling: uploaded logos appear ONLY in the positive brand-reveal and hero-outro beats (never in a problem/pain/clutter/negative scene); uploaded screenshots appear in feature scenes inside sleek glassmorphic device frames. Never omit or replace an uploaded asset.',
       'Write the master prompt in English for maximum model reliability.',
       ...(userAssetLines.length > 0 ? ['', ...userAssetLines] : []),
       ...(localMapPrompt ? ['', localMapPrompt] : []),
@@ -12671,13 +12767,16 @@ async function startServer() {
       'Preserve every non-target scene exactly as-is. Never touch narration, title, durationSec, audio files, audioSrc, audioDataUrl, or audioDuration.',
       'Only update surgical visual fields: pose, visualType, visualLabel, visualValue, visualPrompt, visualSvg, layout, camera, background, backgroundPreset, visualKeywords, motif, showCharacter, customCodeBrief, characters, characterLayout, ambientScene, sfxCues, sfxAt.',
       'Keep the overall video duration identical. Do not change durationSec.',
-      `For Custom TSX updates, include a complete self-contained TSX module in "tsxCode". ${buildSceneImportRule()} Prefer "../components/StickmanRig" for human action. Do NOT import shared types, SFX components, or Node builtins. Never use <img>, <Img>, <video>, <audio>, staticFile(), external or local-file CSS url(), external URLs, protocol-relative // URLs, fs, path, child_process, os, net, http, https, process, eval, new Function, fetch, XMLHttpRequest, WebSocket, require(), dynamic import(), or dangerouslySetInnerHTML. Standard SVG <defs>/<linearGradient>/<radialGradient>/<clipPath>/<mask>, internal url(#id) paint references, and inline data:image/... URIs are allowed.`,
+      `For Custom TSX updates, include a complete self-contained TSX module in "tsxCode". ${buildSceneImportRule()} Prefer "../components/StickmanRig" for human action. Do NOT import shared types or Node builtins. Uploaded images MUST use Remotion <Img> with literal staticFile("user-assets/<uuid>.<ext>"); local SFX MAY use Remotion <Audio> with literal staticFile("sfx/<installed-id>.<ext>"). Never use raw HTML <img>/<video>/<audio>, new Audio, external or local-file CSS url(), external URLs, protocol-relative // URLs, fs, path, child_process, os, net, http, https, process, eval, new Function, fetch, XMLHttpRequest, WebSocket, require(), dynamic import(), or dangerouslySetInnerHTML. Standard SVG <defs>/<linearGradient>/<radialGradient>/<clipPath>/<mask>, internal url(#id) paint references, and inline data:image/... URIs are allowed.`,
       'The TSX module must export exactly one named component with the same component name as the existing generatedComponent when provided.',
       'Declare a local Props type that includes at least: primaryColor, primaryOnColor, accentColor, accentOnColor, accentOnSurfaceColor, secondaryColor, secondaryOnColor, surfaceColor, surfaceOnColor, surfaceAltColor, surfaceAltOnColor, surfaceBorderColor, bgColor, textColor, mutedColor, characterBody, characterFace, characterAccent, characterShadow (all string), isRtl (boolean), language (string), optional title/text/keywords/data/showCharacter, and durationInFrames (number). The composition always supplies these.',
       'Use useCurrentFrame(), useVideoConfig(), spring(), and interpolate() so the segment stays animated. Set direction from props.isRtl for every language, not only Arabic.',
       `Prioritize the requested aspect ratio (${aspectRatio}) while keeping the TSX responsive: read width/height from useVideoConfig(), derive isLandscape = width > height and isSquare = width === height, and use percentage/flex containers with minHeight 0 so switching to 9:16, 16:9, or 1:1 never clips or overflows.`,
       'For 16:9 use a two-column split with maxHeight 72% and at least 64px/48px safe padding; for 1:1 use compact centered/split spacing; for 9:16 use vertical stacking with at least 80px top and 112px bottom safe zones.',
       'Reserve the bottom 22% for captions. Use as many event-synced SFX cues per scene as the visual actions warrant (no fixed cap), choosing any fitting id from the full installed SFX library with sfxCues frameOffset values relative to the scene start. Sync text/typing to ticks, UI/card entrances to clicks/pops, charts/data to ticks or reveals, and mid-scene transitions to whooshes. Never place an unsolicited victory chime or fanfare at the ending unless the user explicitly requested it.',
+      buildInstalledLibrariesPrompt(),
+      HIGH_CRAFT_VISUAL_SYSTEM_PROMPT,
+      buildSfxCodePrompt(),
       VISUAL_QUALITY_CONTRACT,
       STRICT_CENTERING_RULES,
       buildSplitScreenRules({ aspectRatio, userPrompt: instruction }),

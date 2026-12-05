@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { PROJECT_ROOT } from './installedLibraries';
+import { getLibraryInventory, PROJECT_ROOT } from './installedLibraries';
 
 export const SFX_DIR = path.join(PROJECT_ROOT, 'public', 'sfx');
 
@@ -179,17 +179,43 @@ export function buildSfxLibraryPrompt(fps: number): string {
     (asset) =>
       `- ${asset.id} [${asset.category}] ${asset.durationSec.toFixed(2)}s (${asset.file})`,
   );
+  const hasRemotionSfx = getLibraryInventory().libraries.some(
+    (library) => library.name === '@remotion/sfx',
+  );
   return [
     '## INSTALLED SOUND-EFFECTS LIBRARY (dynamically discovered, use it fully and contextually)',
     `The host scanned public/sfx and found ${SFX_ASSETS.length} local audio assets. Complete library: ${SFX_LIBRARY_LIST}.`,
     ...lines,
     '',
+    hasRemotionSfx
+      ? '- `@remotion/sfx` is also installed and may be imported for its bundled sound components.'
+      : '- `@remotion/sfx` is not installed; use the local files above with Remotion `Audio` + `staticFile`.',
+    ...buildSfxCodePrompt(fps).split('\n'),
+    '',
     '## FRAME-ACCURATE SFX PAIRING (mandatory)',
-    `- The video runs at ${Math.max(1, Math.round(fps))}fps, so one frame is ${frameMs.toFixed(2)}ms. Compute every sfxCues frameOffset as Math.round(seconds * fps) relative to the scene start.`,
+    `- The video runs at ${Math.max(1, Math.round(fps))}fps, so one frame is ${frameMs.toFixed(2)}ms. Compute every cue frame as Math.round(seconds * fps) relative to the scene start.`,
     '- Attach cues to concrete visual events, not arbitrary timestamps: card/object entrance on the first spring frame, text reveal on the first typed word, chart draw on the stroke start, marker/step reveal on its spring delay, camera impact on the push-in peak, and scene/mid-scene transition on the wipe/slide midpoint.',
     '- For multi-step reveals, stagger cues on the same beat grid as the animation delays (for example index * 12 frames) so audio and motion stay frame-locked.',
     '- Keep every cue at least 6 frames after scene start and at least 12 frames before the scene exits. Layer as many distinct cues as the visual actions warrant, but keep the mix subtle and below narration.',
     '- Choose short cues for UI ticks/clicks/pops and longer cues for whooshes, risers, impacts, and transitions. Never use a cue longer than the action it supports.',
+    '- For calm/spiritual/reflective moods use only soft timbres: `whoosh-soft`, `slide`, `click-subtle`, `toggle-soft`, `type-tick`, and `pop-soft` at low volume. Never use `bass-drop`, `cinematic-hit`, `cash-register`, `alert-warning`, or aggressive impacts in calm scenes.',
     '- Only negative sound rule: do NOT add unsolicited loud/cheesy victory chimes, achievement bells, or celebratory fanfares at the very end unless the user prompt explicitly asks for one.',
+  ].join('\n');
+}
+
+export function buildSfxCodePrompt(fps?: number): string {
+  const frameHint =
+    typeof fps === 'number' && Number.isFinite(fps) && fps > 0
+      ? `At ${Math.max(1, Math.round(fps))}fps, one second is ${Math.max(1, Math.round(fps))} frames.`
+      : 'Read fps from useVideoConfig() and compute frames as Math.round(seconds * fps).';
+  return [
+    '## IN-SCENE AUDIO CUES (local SFX are installed and allowed)',
+    `- Local sound files are available under public/sfx: ${SFX_LIBRARY_LIST}. ${frameHint}`,
+    '- Allowed imports: `import { Audio, Sequence, staticFile } from "remotion";` and the local `SceneSfx` component if desired.',
+    '- Preferred direct cue pattern: `<Sequence from={Math.round(0.8 * fps)} layout="none"><Audio src={staticFile("sfx/whoosh-soft.wav")} volume={0.08} /></Sequence>` at the exact frame of the visual event.',
+    '- Keep in-scene Audio subtle: volume 0.04–0.14, never above 0.18, never clipping, never louder than the voiceover. Use the soft sub-library for calm/spiritual moods and avoid aggressive impacts/money/alert cues there.',
+    '- Pair one cue with one concrete action: soft whoosh on hero/section transitions, gentle chime/pop on the logo reveal or a single feature reveal, subtle pops/ticks on UI button presses, card entrances, number ticks, chart draws, and step reveals.',
+    '- The composition already owns the voiceover, caption strip, scene transitions, the transition whoosh, and any cues listed in the scene data. Do NOT duplicate those exact sounds or render a voiceover. Add only tasteful code-level accents that reinforce the animation.',
+    '- Never use `new Audio`, remote audio URLs, `<audio>` HTML tags, or sound files outside `public/sfx`. Do not autoplay a loud cue on frame 0; wait for the first visual event.',
   ].join('\n');
 }

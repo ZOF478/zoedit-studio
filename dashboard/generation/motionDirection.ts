@@ -79,16 +79,31 @@ export function buildCreativeDirectionPrompt(options: {
     `- The composition adds ${transitionFrames} transition frames to every scene sequence so audio and captions stay frame-accurate. Always read props.durationInFrames for timing; the contentFrames value in the scene list is only the audio-length estimate.`,
     '- End every scene with a gentle 10-frame exit ease over the final 10 frames of props.durationInFrames: interpolate(frame, [Math.max(0, props.durationInFrames - 10), Math.max(1, props.durationInFrames - 1)], [1, 0], { extrapolateLeft: "clamp", extrapolateRight: "clamp" }) and apply it to the content layer opacity plus a tiny translateY/scale. Elements must never freeze abruptly.',
     '- Keep the idle motion alive until that exit ease begins; do not stop animation early or shorten the scene to compensate for the transition overlap.',
-    '- The composition owns all transitions, whooshes, audio, and captions. Never import or render an SFX, audio, or transition component.',
+    '- The composition owns all scene transitions, the transition whoosh, the voiceover, and captions. Never import a transition package. Subtle in-scene `<Audio>` cues from local `public/sfx` files are allowed at low volume; never duplicate the composition-owned transition whoosh, voiceover, or captions.',
   ].join('\n');
 }
 
 export const ICONS_AND_CHARACTERS_PROMPT = [
   '## ICONS, OBJECTS & ARTICULATED CHARACTERS (mandatory)',
+  '- PRIMARY ICON RULE: use `@iconify/react` `{ Icon }` with exact `simple-icons:*` / `logos:*` brand ids and `solar:*` / `ph:*` UI ids. Never hand-draw a primitive icon or brand/store mark when Iconify has the exact one.',
   '- Use the installed icon libraries discovered in the inventory for every UI, tech, business, symbol, map, and brand icon. Import only what you use.',
   '- Use StickmanRig for standard character actions (walking, running, pointing, lifting, celebrating). When the narration needs a precise emotional micro-action, a clean inline SVG stickman is allowed if it follows the smart acting, minimalist expression, grounded motion, and spatial separation rules.',
   '- Draw devices, clocks, maps, charts, and diagrams with the installed map/chart/shape libraries or clean inline <svg> geometry. A reference-like object must be a crisp, deliberate shape, not a crude guessed placeholder.',
   '- Build depth with CSS transforms (translateZ/scale/opacity/blur) on plain divs instead of 2.5D helper components.',
+].join('\n');
+
+export const HIGH_CRAFT_VISUAL_SYSTEM_PROMPT = [
+  '## HIGH-CRAFT VISUAL SYSTEM (mandatory — no wireframes, no empty skeletons)',
+  '- ABSOLUTE BAN: never render empty gray placeholder bars, wireframe boxes, skeleton loaders, blank rounded rectangles, thin empty circles, or lorem/numberless UI chrome. A card, sheet, phone screen, browser window, dashboard, or diagram with no readable micro-content is a failed scene.',
+  '- Every UI surface MUST contain crisp, domain-accurate micro-content in the selected video language: real-looking names, short labels, prices, dates, times, counts, percentages, unit values, chart ticks, menu rows, status text, buttons, and meaningful icons. If exact data is not supplied, invent plausible illustrative content that fits the topic and language — never use placeholders such as TIME, VALUE, ITEM, or gray lines.',
+  '- Build realistic, layered material: `backdropFilter: "blur(16px) saturate(1.3)"` glassmorphism, 1px translucent borders, inset top highlight, soft multi-layer drop shadows, radial/ambient lighting, subtle grain or fine grid texture, and believable corner radii. Surfaces must feel designed, not like a wireframe.',
+  '- Build three depth planes and animate them with different speeds: background atmosphere (gradient/mesh/orbs), midground floating surfaces/diagrams, and foreground focal UI/typography. Use translate/scale/opacity/blur parallax, never a flat single-plane composition.',
+  '- Use expressive Remotion spring physics with explicit finite config values (`damping`, `stiffness`, `mass`) for entrances and state changes, and `interpolate()` with strictly increasing ranges plus `{ extrapolateLeft: "clamp", extrapolateRight: "clamp" }` for all timed values. Stagger related elements by `index * 12` frames.',
+  '- Real UI craft beats abstraction: a realistic product sheet, device screen, chat/notification stack, checkout, or settings row with real microcopy is required when the story is about an app or UI. Do not draw a fake wireframe of it.',
+  '- Screenshots supplied in `user-assets/` must be showcased in sleek device/browser frames with 3D perspective tilt, glass chrome, soft shadow, and subtle Ken Burns zoom/pan. Never cover an actual screenshot with an empty skeleton or replace it with a fake wireframe.',
+  '- PROBLEM/CLUTTER/CHAOS scenes must show genuine multi-layered overlapping pop-ups, badges, banners, alerts, cards, and notifications with real readable content, jitter/stack/collide with spring physics, then shatter, scatter, or dissolve into particles as the resolution arrives. Never represent clutter as empty thin circles, blank boxes, or gray bars.',
+  '- Feature/diagram scenes must show accurate anatomy and readable labels: correct chart axes and ticks, connected diagram nodes with text, believable app navigation, and coherent iconography from the installed icon libraries.',
+  '- Ban generic filler layouts: no repeated top-left kicker + centered empty card. Each scene needs a bespoke visual engine matched to its narration.',
 ].join('\n');
 
 export const HIGH_CRAFT_2D_MOTION_PROMPT = [

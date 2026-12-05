@@ -424,26 +424,26 @@ function auditStrictOfflineSource(
   for (const url of new Set(protocolRelative)) {
     errors.push(`blocked external URL: ${url.trim().slice(0, 120)}`);
   }
-  if (options.allowHostAssets !== true) {
-    if (/<(?:img|Img|video|audio)\b/i.test(code)) {
-      errors.push('blocked media element: use inline <svg> instead');
+  if (/<img\b|<IMG\b|<video\b|<VIDEO\b/.test(code)) {
+    errors.push('blocked raw HTML image/video: use Remotion <Img> with staticFile()');
+  }
+  if (/<audio\b|<AUDIO\b/.test(code)) {
+    errors.push('blocked raw <audio>: use Remotion <Audio> with staticFile()');
+  }
+  // staticFile() is allowed only through auditGeneratedAssetReferences, which
+  // restricts paths to uploaded user-assets or the installed local SFX folder.
+  const cssUrlPattern = /\burl\s*\(\s*(['"]?)([\s\S]*?)\1\s*\)/gi;
+  let match: RegExpExecArray | null;
+  while ((match = cssUrlPattern.exec(code)) !== null) {
+    const target = (match[2] || '').trim();
+    if (!target) continue;
+    if (target.startsWith('#')) continue;
+    if (/^data:image\//i.test(target)) continue;
+    if (target.includes('${') || /^\s*\+/.test(target) || /\+\s*$/.test(target)) {
+      continue;
     }
-    if (/\bstaticFile\s*\(/i.test(code)) {
-      errors.push('blocked staticFile(): generated scenes must be fully offline');
-    }
-    const cssUrlPattern = /\burl\s*\(\s*(['"]?)([\s\S]*?)\1\s*\)/gi;
-    let match: RegExpExecArray | null;
-    while ((match = cssUrlPattern.exec(code)) !== null) {
-      const target = (match[2] || '').trim();
-      if (!target) continue;
-      if (target.startsWith('#')) continue;
-      if (/^data:image\//i.test(target)) continue;
-      if (target.includes('${') || /^\s*\+/.test(target) || /\+\s*$/.test(target)) {
-        continue;
-      }
-      if (/^(?:https?:|wss?:)?\/\//i.test(target)) continue;
-      errors.push(`blocked CSS url(): ${target.slice(0, 120)}`);
-    }
+    if (/^(?:https?:|wss?:)?\/\//i.test(target)) continue;
+    errors.push(`blocked CSS url(): ${target.slice(0, 120)}`);
   }
   return errors;
 }
@@ -660,5 +660,6 @@ export function sanitizeGeneratedTsx(
     errors.push(`missing named export ${componentName}`);
   }
 
-  return { ok: errors.length === 0, code, errors };
+  const uniqueErrors = Array.from(new Set(errors));
+  return { ok: uniqueErrors.length === 0, code, errors: uniqueErrors };
 }

@@ -504,11 +504,14 @@ export function buildUserAssetPromptLines(assets: UserAssetPayload[]): string[] 
   if (assets.length === 0) return [];
   const lines = [
     '## USER-PROVIDED IMAGES (mandatory, local project assets)',
-    '- These images were uploaded by the user for this video. They are PRIMARY visual content, not decoration. Every uploaded image MUST appear at least once across the generated scene set.',
-    '- Render them with Remotion only: `import { Img, staticFile } from "remotion";` and `<Img src={staticFile("user-assets/<exact-file>")} />`. Use the exact file paths below. Never use external URLs, remote images, data URIs, or another asset path.',
+    '- These images were uploaded by the user for this video. They are PRIMARY visual content, not decoration. Every uploaded image MUST appear in the required scene placement below.',
+    '- Render them with Remotion only: `import { Img, staticFile } from "remotion";` and `<Img src={staticFile("user-assets/<exact-file>")} />`. Use the exact file paths below. Never use external URLs, remote images, data URIs, raw HTML `<img>`, or another asset path.',
     '- NEVER strip these user assets in Clean B-Roll mode. Clean B-Roll only removes decorative text overlays; uploaded logos and screenshots stay fully visible.',
-    '- PLACEMENT CONTRACT: every LOGO gets an animated hero reveal in the intro or outro scene (spring scale/rotate, brand-colored radial glow, layered halo, objectFit contain, no opaque box behind transparency). Every SCREENSHOT gets a dedicated product-showcase scene inside a sleek glassmorphic 2.5D browser/device frame with a continuous Ken Burns motion. Never replace these assets with SmartIcon, a progress bar, a checklist card, or a generic KPI card.',
-    '- If multiple assets are provided, distribute them across different scenes. Do not stack a logo and a screenshot into the same small card, and do not omit any asset.',
+    '- LOGO PLACEMENT CONTRACT (strict): an uploaded LOGO must appear ONLY in the positive Brand Reveal scene and the positive Hero Outro scene. Put the exact uploaded file in BOTH the brand-reveal beat and the final outro beat via `<Img staticFile(...) />` (if the video has only one scene, place it there once).',
+    '- LOGO PROHIBITION: NEVER render an uploaded brand logo inside a problem, pain-point, clutter, chaos, warning, mistake, negative, failure, or "before" scene. Never tint, recolor, stretch, crop, mask, or replace it with a hand-drawn SVG mark, crescent, shopping bag, storefront, monogram, or Iconify generic icon.',
+    '- SCREENSHOT PLACEMENT CONTRACT: every SCREENSHOT must appear in a feature/benefit scene (not a problem/pain scene) inside a sleek animated device or browser frame with 3D perspective tilt, glass chrome, soft layered shadow, and subtle Ken Burns zoom/pan. Never draw a fake wireframe or empty skeleton in place of a supplied screenshot.',
+    '- Never replace these assets with SmartIcon, a progress bar, a checklist card, a generic KPI card, or an empty gray placeholder.',
+    '- If multiple assets are provided, distribute logos to the brand reveal/outro and screenshots to distinct feature scenes. Do not stack a logo and a screenshot into the same small card, and do not omit any asset.',
   ];
   for (const asset of assets) {
     const ratio =
@@ -521,8 +524,9 @@ export function buildUserAssetPromptLines(assets: UserAssetPayload[]): string[] 
   }
   lines.push(
     '### Screenshot direction (high production value)',
-    '- Wrap screenshots in a sleek glassmorphic browser window or device bezel with chrome dots, rounded corners, a soft layered drop shadow, and a subtle 2.5D perspective tilt.',
+    '- Wrap screenshots in a sleek glassmorphic browser window or device bezel with chrome dots, a real address/title label, rounded corners, a soft layered drop shadow, and a subtle 2.5D perspective tilt.',
     '- Use a spring entrance, then a continuous Ken Burns motion (slow scale + translate) across the scene, with a gentle exit ease. Preserve the screenshot aspect ratio and use objectFit contain/cover intentionally.',
+    '- Never cover the screenshot with a gray wireframe, skeleton loader, blank toolbar, or empty placeholder rows. The uploaded screenshot itself is the content.',
   );
   lines.push(
     '### Logo direction (hero reveal)',
