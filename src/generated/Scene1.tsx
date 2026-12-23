@@ -73,6 +73,7 @@ export const Scene1 = (props: Props) => {
         color: props.textColor,
         direction: props.isRtl ? "rtl" : "ltr",
         fontFamily: "'Cairo', 'Noto Sans', 'Noto Sans Arabic', system-ui, sans-serif",
+        transformOrigin: "46% 50%"
       }}
     >
       <AbsoluteFill
@@ -111,6 +112,7 @@ export const Scene1 = (props: Props) => {
           backgroundImage: `repeating-linear-gradient(0deg, ${props.surfaceBorderColor} 0 1px, transparent 1px 64px), repeating-linear-gradient(90deg, ${props.surfaceBorderColor} 0 1px, transparent 1px 64px)`,
           opacity: 0.18,
           transform: `translateY(${interpolate(progress, [0, 1], [0, -32])}px)`,
+          translate: "153px 6.2px"
         }}
       />
       <div
