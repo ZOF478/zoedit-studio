@@ -639,6 +639,37 @@ function AboutContent() {
 
       <InfoCard
         icon={<Sparkles className="h-3.5 w-3.5" />}
+        title={t('ما الجديد في v1.4.0؟', 'What is new in v1.4.0?')}
+        tone="amber"
+      >
+        <BulletList
+          items={[
+            t(
+              'واجهة REST API جديدة (/api/v1) — نقاط نهاية JSON للمهام والصحة والمشاريع والأصول مع حماية اختيارية برمز Bearer عند ضبط API_KEY.',
+              'New REST API (/api/v1) — JSON endpoints for jobs, health, projects, and assets with optional bearer-token protection (API_KEY).'
+            ),
+            t(
+              'خادم MCP بقناتين — أدوات create_video وget_job_status وcancel_job وlist_projects وlist_assets وrender_project عبر Streamable HTTP (/mcp) وSSE وجسر stdio لعملاء الذكاء الاصطناعي المحليين.',
+              'Dual-transport MCP server — create_video, get_job_status, cancel_job, list_projects, list_assets, and render_project over Streamable HTTP (/mcp), SSE, and a stdio bridge for local AI clients.'
+            ),
+            t(
+              'طابور مهام غير متزامن دائم — حفظ حالة المهام في DATA_DIR/jobs.json مع حد تزامن MAX_CONCURRENT_RENDERS وإلغاء سلس واستئناف بعد إعادة التشغيل.',
+              'Persistent async job queue — disk-backed job state in DATA_DIR/jobs.json with MAX_CONCURRENT_RENDERS, graceful cancellation, and restart recovery.'
+            ),
+            t(
+              'تشغيل خلفي جاهز — وحدة systemd (deploy/zoedit-api.service) وDockerfile وdocker-compose.yml مع إغلاق آمن وإعدادات Nginx/Cloudflare.',
+              'Background-ready deployment — systemd unit (deploy/zoedit-api.service), Dockerfile, docker-compose.yml, graceful shutdown, and Nginx/Cloudflare guidance.'
+            ),
+            t(
+              'تحسينات الحركة والأصول — ضبط أدق لنقطة تحويل المشاهد وإزاحات طبقات البارالاكس لثبات العناصر المتحركة.',
+              'Motion and asset polish — refined scene transform origin and parallax layer offsets so animated surfaces stay anchored.'
+            ),
+          ]}
+        />
+      </InfoCard>
+
+      <InfoCard
+        icon={<Sparkles className="h-3.5 w-3.5" />}
         title={t('ما الجديد في v1.3.3؟', 'What is new in v1.3.3?')}
         tone="amber"
       >

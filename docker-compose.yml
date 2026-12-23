@@ -1,0 +1,36 @@
+# Example Docker Compose setup for the Zoedit Studio REST API + MCP server.
+# Usage:
+#   cp .env.example .env   # fill in API_KEY, provider keys, ...
+#   docker compose up -d --build
+# The API is published on 127.0.0.1:4789 only; put Nginx/Cloudflare in front for HTTPS.
+
+services:
+  zoedit-api:
+    build: .
+    image: zoedit-studio:local
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      HOST: 0.0.0.0
+      PORT: 4789
+      NODE_ENV: production
+      DATA_DIR: /data
+      MAX_CONCURRENT_RENDERS: ${MAX_CONCURRENT_RENDERS:-1}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+    ports:
+      - "127.0.0.1:4789:4789"
+    volumes:
+      - zoedit-data:/data
+      - zoedit-out:/app/out
+      - zoedit-audio:/app/public/audio
+      - zoedit-state:/root/.zoedit-studio
+    # Chromium/Remotion renders benefit from a larger /dev/shm.
+    shm_size: "1gb"
+    stop_grace_period: 30s
+
+volumes:
+  zoedit-data:
+  zoedit-out:
+  zoedit-audio:
+  zoedit-state:

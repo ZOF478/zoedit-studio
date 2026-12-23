@@ -1,0 +1,41 @@
+[Unit]
+Description=Zoedit Studio REST API + MCP server
+Documentation=https://github.com/ZOF478/zoedit-studio
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Create a dedicated user first, e.g.:
+#   sudo useradd --system --create-home --shell /usr/sbin/nologin zoedit
+#   sudo chown -R zoedit:zoedit /opt/zoedit-studio
+User=zoedit
+Group=zoedit
+WorkingDirectory=/opt/zoedit-studio
+
+# Copy .env.example to .env and fill in API_KEY, DATA_DIR, provider keys, ...
+EnvironmentFile=/opt/zoedit-studio/.env
+Environment=NODE_ENV=production
+Environment=HOST=127.0.0.1
+Environment=PORT=4789
+Environment=npm_config_update_notifier=false
+
+# Runs the exact same server as the dashboard/CLI, which also mounts /api/v1 and /mcp.
+ExecStart=/usr/bin/node /opt/zoedit-studio/dashboard/node_modules/tsx/dist/cli.mjs /opt/zoedit-studio/dashboard/server.ts
+
+# Background reliability: always restart, wait for Remotion child processes.
+Restart=always
+RestartSec=5
+KillSignal=SIGTERM
+KillMode=mixed
+TimeoutStopSec=30
+LimitNOFILE=65535
+
+# Rendering is CPU/RAM heavy; keep concurrent renders bounded via MAX_CONCURRENT_RENDERS in .env.
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=zoedit-api
+
+[Install]
+WantedBy=multi-user.target

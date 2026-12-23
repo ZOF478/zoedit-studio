@@ -1,6 +1,6 @@
 {
   "name": "zoedit-studio",
-  "version": "1.3.3",
+  "version": "1.4.0",
   "description": "AI-directed, custom-coded motion graphics studio built on React and Remotion.",
   "keywords": [
     "remotion",
@@ -74,6 +74,8 @@
     "dev": "remotion studio",
     "build": "remotion bundle",
     "start": "node ./bin/zoedit-studio.mjs",
+    "mcp": "node ./bin/zoedit-mcp.mjs",
+    "test:api": "node ./scripts/smoke-api.mjs",
     "postinstall": "node ./scripts/postinstall.mjs",
     "setup": "npm install && npm --prefix dashboard install --legacy-peer-deps --include=dev && (npm link || node ./bin/link-fallback.mjs)",
     "upgrade": "remotion upgrade",

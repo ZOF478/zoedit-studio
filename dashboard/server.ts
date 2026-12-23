@@ -114,6 +114,19 @@ import {
   listMapDatasets,
   MAP_DATASETS_DIR,
 } from './mapDatasets';
+import { resolveApiConfig } from './api/config';
+import { createApiLogger } from './api/logger';
+import { createStudioApiRuntime } from './api/runtime';
+import type {
+  ApiJobType,
+  StudioAssetsPayload,
+  StudioCore,
+  StudioJobHooks,
+  StudioJobResult,
+  StudioProjectsPayload,
+} from './api/types';
+import { isApiSurfacePath } from './api/validation';
+import { getLibraryInventory } from './generation/installedLibraries';
 
 const DASHBOARD_DIR = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(DASHBOARD_DIR, '..');
@@ -2278,8 +2291,8 @@ function getOrCreateSessionId(req: Request): { sessionId: string; isNew: boolean
   return { sessionId: newToken, isNew: true };
 }
 
-function resolveApiKeys(req: Request): ResolvedApiKeys {
-  const headerToken = req.header('x-zoedit-session');
+function resolveApiKeys(req?: Request): ResolvedApiKeys {
+  const headerToken = req?.header('x-zoedit-session');
   const session = headerToken ? sessionKeyStore.get(headerToken) : undefined;
   const opencode = inspectOpenCode();
   const envOpenRouter = process.env.OPENROUTER_API_KEY?.trim() || '';
@@ -3563,6 +3576,7 @@ const studioLifecycleVersion: Record<StudioProcessKind, number> = {
 };
 const studioReadyCache = new Map<StudioProcessKind, number>();
 let dashboardHttpServer: HttpServer | null = null;
+let apiRuntime: { shutdown: () => void } | null = null;
 let dashboardShuttingDown = false;
 
 type StudioProcessKind = 'studio' | 'studio-ui';
@@ -3623,6 +3637,12 @@ function killAllExportProcesses(): void {
 function shutdownDashboard(exitCode = 0): void {
   if (dashboardShuttingDown) return;
   dashboardShuttingDown = true;
+
+  try {
+    apiRuntime?.shutdown();
+  } catch {
+    // Queue persistence is best-effort during shutdown.
+  }
 
   const forceExit = setTimeout(() => process.exit(exitCode), 3000);
   forceExit.unref();
@@ -7722,25 +7742,7 @@ function releaseExportLock(jobId: string): void {
 function cancelActiveExport(reason: string): string | null {
   const jobId = activeExportLock?.jobId;
   if (!jobId) return null;
-
-  cancelledExportJobs.add(jobId);
-  killAllExportProcesses();
-
-  const job = renderJobs.get(jobId);
-  if (job && job.status !== 'completed') {
-    job.status = 'cancelled';
-    job.error = reason;
-  }
-
-  const emit = exportStreamEmitters.get(jobId);
-  if (emit) {
-    emit('cancelled', {
-      jobId,
-      message: reason,
-    });
-  }
-
-  releaseExportLock(jobId);
+  cancelJobExecution(jobId, reason);
   return jobId;
 }
 
@@ -9861,6 +9863,1780 @@ async function validateGeneratedScenes(): Promise<{ ok: boolean; errors: string 
   return { ok: !errors, errors };
 }
 
+// ---------------------------------------------------------------------------
+// Shared job builders and pipeline runners.
+// The dashboard SSE endpoints and the REST API / MCP job queue all call these
+// exact functions, so generation and rendering never diverge between surfaces.
+// ---------------------------------------------------------------------------
+
+function readPackageVersion(): string {
+  try {
+    const pkg = JSON.parse(
+      fs.readFileSync(path.join(PROJECT_ROOT, 'package.json'), 'utf8'),
+    ) as { version?: string };
+    return pkg.version ?? '0.0.0';
+  } catch {
+    return '0.0.0';
+  }
+}
+
+function isDashboardUiEnabled(): boolean {
+  const raw = (process.env.ZOEDIT_DASHBOARD ?? '').trim().toLowerCase();
+  return !['0', 'false', 'off', 'no'].includes(raw);
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function summarizeFailure(error: unknown, fallback: string): string {
+  if (error instanceof Error && error.message) return error.message;
+  return fallback;
+}
+
+type ExportJobBody = {
+  prompt?: unknown;
+  targetDuration?: unknown;
+  aspectRatio?: unknown;
+  fps?: unknown;
+  brandKit?: unknown;
+  palette?: unknown;
+  voiceoverEnabled?: unknown;
+  voiceProvider?: unknown;
+  voiceId?: unknown;
+  modelId?: unknown;
+  stability?: unknown;
+  similarityBoost?: unknown;
+  style?: unknown;
+  speakerBoost?: unknown;
+  speed?: unknown;
+  sfxEnabled?: unknown;
+  sfxVolume?: unknown;
+  scriptLanguage?: unknown;
+  language?: unknown;
+  captionsEnabled?: unknown;
+  captionStyle?: unknown;
+  captionAnimationStyle?: unknown;
+  captionColors?: unknown;
+  captionBottomOffset?: unknown;
+  captionSize?: unknown;
+  enable25D?: unknown;
+  cleanBrollMode?: unknown;
+  respectSafeZone?: unknown;
+  tweakInstruction?: unknown;
+  targetSceneId?: unknown;
+  targetSceneIndex?: unknown;
+  targetSceneIds?: unknown;
+  targetSceneIndexes?: unknown;
+  fixMode?: unknown;
+  voiceoverScript?: unknown;
+  userAssets?: unknown;
+  uiLanguage?: unknown;
+};
+
+type RenderJobBody = {
+  topic?: unknown;
+  scenes?: unknown;
+  userAssets?: unknown;
+  visualStyle?: unknown;
+  aspectRatio?: unknown;
+  fps?: unknown;
+  voiceoverEnabled?: unknown;
+  cleanBrollMode?: unknown;
+  respectSafeZone?: unknown;
+  voiceProvider?: unknown;
+  voiceId?: unknown;
+  modelId?: unknown;
+  stability?: unknown;
+  similarityBoost?: unknown;
+  style?: unknown;
+  speakerBoost?: unknown;
+  speed?: unknown;
+  sfxEnabled?: unknown;
+  sfxVolume?: unknown;
+  sfxMode?: unknown;
+  backgroundPreset?: unknown;
+  brandKit?: unknown;
+  scriptLanguage?: unknown;
+  language?: unknown;
+  scriptDepth?: unknown;
+  creativeCodeMode?: unknown;
+  scriptPacing?: unknown;
+  captionAnimationStyle?: unknown;
+  captionStyle?: unknown;
+  captionColors?: unknown;
+  captionBottomOffset?: unknown;
+  captionSize?: unknown;
+  wordsPerScreen?: unknown;
+  captionsEnabled?: unknown;
+  uiLanguage?: unknown;
+};
+
+type ExportJobBuildResult =
+  | {
+      ok: true;
+      job: RenderJob;
+      scenes: RenderScenePayload[];
+      targetDuration: ExportTargetDuration | undefined;
+      topic: string;
+    }
+  | { ok: false; status: number; error: string };
+
+function buildExportJob(body: ExportJobBody, keys: ResolvedApiKeys): ExportJobBuildResult {
+  const prompt =
+    typeof body.prompt === 'string' ? body.prompt.trim().slice(0, 24000) : '';
+  const approvedVoiceoverScript =
+    typeof body.voiceoverScript === 'string'
+      ? body.voiceoverScript.trim().slice(0, 24000)
+      : '';
+  const tweakInstruction =
+    typeof body.tweakInstruction === 'string'
+      ? body.tweakInstruction.trim().slice(0, 1200)
+      : '';
+  const project = tweakInstruction ? readProjectState() : null;
+  const requestLanguage = normalizeUiLanguage(body.uiLanguage);
+  const requestText = (ar: string, en: string) => (requestLanguage === 'en' ? en : ar);
+  if (tweakInstruction && (!project || project.scenes.length === 0)) {
+    return { ok: false, status: 400, error: requestText(
+        'لا توجد مشاهد مولّدة لتعديلها. أنشئ فيديو أولاً ثم استخدم التعديل السريع.',
+        'There are no generated scenes to edit. Create a video first, then use Quick Tweak.',
+      ) };
+  }
+  if (!prompt && !tweakInstruction) {
+    return { ok: false, status: 400, error: requestText(
+        'يرجى كتابة برومبت الفيديو الرئيسي أولاً.',
+        'Please write the main video prompt first.',
+      ) };
+  }
+  if (tweakInstruction && project) {
+    project.scenes.forEach((scene, index) => {
+      if (
+        !scene.generatedComponent &&
+        fs.existsSync(path.join(GENERATED_DIR, `Scene${index + 1}.tsx`))
+      ) {
+        scene.generatedComponent = `Scene${index + 1}`;
+      }
+    });
+    const missing = project.scenes.filter(
+      (scene) =>
+        !scene.generatedComponent ||
+        !isValidGeneratedComponentName(scene.generatedComponent) ||
+        !fs.existsSync(path.join(GENERATED_DIR, `${scene.generatedComponent}.tsx`)),
+    );
+    if (missing.length > 0) {
+      return { ok: false, status: 400, error: requestText(
+          'ملفات المشاهد المولّدة غير موجودة. أعد إنشاء الفيديو أولاً ثم استخدم التعديل السريع.',
+          'The generated scene files are missing. Regenerate the video first, then use Quick Tweak.',
+        ) };
+    }
+  }
+
+  const { elevenlabsKey } = keys;
+  const jobId = crypto.randomUUID();
+  const targetDuration = tweakInstruction
+    ? undefined
+    : normalizeTargetDuration(body.targetDuration);
+  const projectAspect = project?.aspectRatio;
+  const aspectRatio =
+    body.aspectRatio === '16:9' || body.aspectRatio === '1:1' || body.aspectRatio === '9:16'
+      ? body.aspectRatio
+      : projectAspect === '16:9' || projectAspect === '1:1' || projectAspect === '9:16'
+        ? projectAspect
+        : studioSettings.aspectRatio;
+  const requestedFps = Number(body.fps);
+  const projectFps = project?.fps;
+  const fps =
+    requestedFps === 30 || requestedFps === 60
+      ? requestedFps
+      : projectFps === 30 || projectFps === 60
+        ? projectFps
+        : 60;
+  const brandKit = brandKitWithActivePalette(
+    body.brandKit ?? project?.brandKit ?? studioSettings.brandKit,
+    body.palette,
+  );
+  const voiceoverEnabled = tweakInstruction
+    ? typeof body.voiceoverEnabled === 'boolean'
+      ? body.voiceoverEnabled
+      : Boolean(project?.voiceoverEnabled)
+    : Boolean(body.voiceoverEnabled);
+  const sfxEnabled = tweakInstruction
+    ? typeof body.sfxEnabled === 'boolean'
+      ? body.sfxEnabled
+      : Boolean(project?.sfxEnabled)
+    : Boolean(body.sfxEnabled);
+  const requestedSfxVolume = Number(body.sfxVolume);
+  const sfxVolume = Number.isFinite(requestedSfxVolume)
+    ? Math.min(1, Math.max(0, requestedSfxVolume))
+    : project?.sfxVolume ?? studioSettings.sfxVolume;
+  const scriptLanguage = normalizeVideoLanguage(
+    body.language ?? body.scriptLanguage,
+    normalizeVideoLanguage(project?.scriptLanguage, studioSettings.scriptLanguage),
+  );
+  const captionsEnabled =
+    (tweakInstruction
+      ? typeof body.captionsEnabled === 'boolean'
+        ? body.captionsEnabled
+        : Boolean(project?.captionsEnabled)
+      : Boolean(body.captionsEnabled)) && voiceoverEnabled;
+  const captionAnimationStyle = normalizeCaptionAnimationStyle(
+    body.captionStyle ??
+      body.captionAnimationStyle ??
+      (tweakInstruction ? project?.captionAnimationStyle : undefined),
+    project?.captionAnimationStyle || studioSettings.captionAnimationStyle,
+  );
+  const captionColors = normalizeCaptionColors(
+    body.captionColors ??
+      (tweakInstruction ? project?.captionColors : undefined) ??
+      studioSettings.captionColors,
+    brandKit,
+  );
+  const captionBottomOffset = normalizeCaptionBottomOffset(
+    body.captionBottomOffset ??
+      (tweakInstruction ? project?.captionBottomOffset : undefined) ??
+      studioSettings.captionBottomOffset,
+    DEFAULT_CAPTION_BOTTOM_OFFSET,
+  );
+  const captionSize = normalizeCaptionSize(
+    body.captionSize ??
+      (tweakInstruction ? project?.captionSize : undefined) ??
+      studioSettings.captionSize,
+    DEFAULT_CAPTION_SIZE,
+  );
+  const enable25D = body.enable25D === true;
+  const cleanBrollMode = tweakInstruction
+    ? typeof body.cleanBrollMode === 'boolean'
+      ? body.cleanBrollMode
+      : Boolean(project?.cleanBrollMode)
+    : body.cleanBrollMode === true;
+  const respectSafeZone =
+    (typeof body.respectSafeZone === 'boolean'
+      ? body.respectSafeZone
+      : tweakInstruction
+        ? Boolean(project?.respectSafeZone)
+        : aspectRatio === '9:16') && aspectRatio === '9:16';
+  const scenes =
+    tweakInstruction && project
+      ? project.scenes
+      : buildExportScenes({
+          jobId,
+          prompt,
+          targetDuration: targetDuration ?? 'auto',
+          voiceoverEnabled,
+          sfxEnabled,
+          language: scriptLanguage,
+          spokenScript: voiceoverEnabled
+            ? approvedVoiceoverScript || prompt
+            : undefined,
+        });
+
+  const fixMode = body.fixMode === true && Boolean(tweakInstruction);
+  let tweakTargetSceneIndexes: number[] = [];
+  if (tweakInstruction) {
+    const requestedTargetSceneIds = [
+      ...(Array.isArray(body.targetSceneIds) ? body.targetSceneIds : []),
+      ...(typeof body.targetSceneId === 'string' ? [body.targetSceneId] : []),
+    ]
+      .filter((value): value is string => typeof value === 'string' && Boolean(value.trim()))
+      .map((value) => value.trim());
+    const idTargets: number[] = [];
+    for (const requestedId of requestedTargetSceneIds) {
+      const byId = scenes.findIndex((scene) => scene.id === requestedId);
+      if (byId >= 0) idTargets.push(byId);
+    }
+    if (idTargets.length > 0) {
+      tweakTargetSceneIndexes.push(...idTargets);
+    } else {
+      const requestedTargetSceneIndexes = [
+        ...(Array.isArray(body.targetSceneIndexes) ? body.targetSceneIndexes : []),
+        ...(body.targetSceneIndex !== undefined ? [body.targetSceneIndex] : []),
+      ];
+      for (const raw of requestedTargetSceneIndexes) {
+        const requestedIndex = Math.floor(Number(raw));
+        if (
+          Number.isInteger(requestedIndex) &&
+          requestedIndex >= 1 &&
+          requestedIndex <= scenes.length
+        ) {
+          tweakTargetSceneIndexes.push(requestedIndex - 1);
+        }
+      }
+    }
+    if (fixMode && tweakTargetSceneIndexes.length === 0) {
+      const fallbackNumbers = normalizeFallbackSceneNumbers(
+        project?.fallbackScenes,
+        scenes.length,
+      );
+      tweakTargetSceneIndexes = fallbackNumbers.map((sceneNumber) => sceneNumber - 1);
+    }
+    tweakTargetSceneIndexes = Array.from(new Set(tweakTargetSceneIndexes)).sort(
+      (left, right) => left - right,
+    );
+  }
+  const tweakTargetSceneIndex = tweakTargetSceneIndexes[0];
+  const initialFallbackScenes = tweakInstruction
+    ? normalizeFallbackSceneNumbers(project?.fallbackScenes, scenes.length)
+    : [];
+
+  if (!tweakInstruction && !voiceoverEnabled) {
+    applyPromptOnlyPacing(scenes, targetDuration, fps);
+  }
+
+  const requestedUserAssets = normalizeUserAssets(
+    body.userAssets ?? (tweakInstruction ? project?.userAssets : undefined),
+  );
+
+  const job: RenderJob = {
+    id: jobId,
+    createdAt: Date.now(),
+    scenes,
+    userAssets: requestedUserAssets,
+    visualStyle: 'stickman',
+    aspectRatio,
+    fps,
+    voiceoverEnabled,
+    cleanBrollMode,
+    respectSafeZone,
+    voiceProvider: normalizeVoiceProvider(
+      body.voiceProvider,
+      project?.voiceProvider ?? studioSettings.voiceProvider,
+    ),
+    voiceId:
+      typeof body.voiceId === 'string' && body.voiceId.trim()
+        ? body.voiceId.trim()
+        : project?.voiceId || studioSettings.voiceId,
+    modelId:
+      typeof body.modelId === 'string' && body.modelId.trim()
+        ? body.modelId.trim()
+        : project?.voiceModelId || studioSettings.voiceModelId,
+    voiceStability: clampNumber(
+      body.stability,
+      project?.voiceStability ?? studioSettings.voiceStability,
+      0,
+      1,
+    ),
+    voiceSimilarityBoost: clampNumber(
+      body.similarityBoost,
+      project?.voiceSimilarityBoost ?? studioSettings.voiceSimilarityBoost,
+      0,
+      1,
+    ),
+    voiceStyle: clampNumber(
+      body.style,
+      project?.voiceStyle ?? studioSettings.voiceStyle,
+      0,
+      1,
+    ),
+    voiceSpeakerBoost:
+      typeof body.speakerBoost === 'boolean'
+        ? body.speakerBoost
+        : (project?.voiceSpeakerBoost ?? studioSettings.voiceSpeakerBoost),
+    voiceSpeed: clampNumber(
+      body.speed,
+      project?.voiceSpeed ?? studioSettings.voiceSpeed,
+      0.7,
+      1.2,
+    ),
+    sfxEnabled,
+    sfxVolume,
+    sfxMode: 'auto',
+    backgroundPreset: project?.backgroundPreset || 'ai-free',
+    brandKit,
+    scriptLanguage,
+    scriptDepth: project?.scriptDepth || studioSettings.scriptDepth,
+    creativeCodeMode: project?.creativeCodeMode || 'creative',
+    scriptPacing: project?.scriptPacing || studioSettings.scriptPacing,
+    captionAnimationStyle,
+    captionColors,
+    captionBottomOffset,
+    captionSize,
+    wordsPerScreen: project?.wordsPerScreen || studioSettings.wordsPerScreen,
+    captionsEnabled,
+    enable25D,
+    elevenlabsKey,
+    uiLanguage: normalizeUiLanguage(body.uiLanguage),
+    masterPrompt: prompt || project?.topic || '',
+    tweakInstruction: tweakInstruction || undefined,
+    tweakTargetSceneIndex,
+    tweakTargetSceneIndexes:
+      tweakTargetSceneIndexes.length > 0 ? tweakTargetSceneIndexes : undefined,
+    fixMode,
+    targetDuration,
+    fallbackScenes: initialFallbackScenes,
+    status: 'queued',
+  };
+
+  const videoTitle = deriveVideoTitle(job, prompt || project?.topic || '');
+  job.title = videoTitle;
+  job.outputName = makeOutputName(videoTitle, job.id, job.createdAt);
+
+  return { ok: true, job, scenes, targetDuration, topic: prompt || project?.topic || '' };
+}
+
+type RenderJobBuildResult =
+  | { ok: true; job: RenderJob; topic: string }
+  | { ok: false; status: number; error: string };
+
+function buildRenderJob(body: RenderJobBody, keys: ResolvedApiKeys): RenderJobBuildResult {
+  const requestLanguage = normalizeUiLanguage(body.uiLanguage);
+  const requestText = (ar: string, en: string) => (requestLanguage === 'en' ? en : ar);
+  if (!Array.isArray(body.scenes) || body.scenes.length === 0) {
+    return { ok: false, status: 400, error: requestText(
+        'يجب وجود مشهد واحد على الأقل للتصيير.',
+        'At least one scene is required to render.',
+      ) };
+  }
+
+  const brandRaw = (body.brandKit && typeof body.brandKit === 'object'
+    ? body.brandKit
+    : {}) as Record<string, unknown>;
+  const brandKit: RenderBrandKit = {
+    accentColor: safeColor(brandRaw.accentColor, '#E77B40'),
+    bgColor: safeColor(brandRaw.bgColor, '#0B0F17'),
+    textColor: safeColor(brandRaw.textColor, DEFAULT_BRAND_KIT.textColor),
+    primaryColor: safeColor(brandRaw.primaryColor, DEFAULT_BRAND_KIT.primaryColor),
+    secondaryColor: safeColor(brandRaw.secondaryColor, DEFAULT_BRAND_KIT.secondaryColor),
+    watermark:
+      typeof brandRaw.watermark === 'string' ? brandRaw.watermark.trim().slice(0, 60) : '',
+    watermarkEnabled: brandRaw.watermarkEnabled !== false,
+    watermarkPosition: normalizeWatermarkPosition(brandRaw.watermarkPosition),
+    watermarkSize: normalizeWatermarkSize(brandRaw.watermarkSize),
+  };
+
+  const { elevenlabsKey } = keys;
+  const jobId = crypto.randomUUID();
+  const fps = Number(body.fps) === 30 ? 30 : 60;
+  const requestedSfxVolume = Number(body.sfxVolume);
+  const sfxVolume = Number.isFinite(requestedSfxVolume)
+    ? Math.min(1, Math.max(0, requestedSfxVolume))
+    : DEFAULT_STUDIO_SETTINGS.sfxVolume;
+  const requestedBackgroundPreset = normalizeBackgroundPreset(
+    body.backgroundPreset,
+    normalizeBackgroundPreset(studioSettings.backgroundPreset),
+  );
+  const topic = cleanSettingString(
+    body.topic,
+    normalizeScriptDepth(body.scriptDepth, 'analytical') === 'article' ? 20000 : 1200,
+  );
+  const requestedSfxMode = body.sfxMode === 'manual' ? 'manual' : 'auto';
+  const requestVoiceoverEnabled = Boolean(body.voiceoverEnabled);
+  const requestSfxEnabled = Boolean(body.sfxEnabled);
+  const renderScenes = applySceneVariety(
+    normalizeScenes(body.scenes),
+    requestedBackgroundPreset,
+    topic,
+  );
+  const curatedScenes =
+    requestedSfxMode === 'manual'
+      ? renderScenes
+      : curateSceneSfx(renderScenes, topic, {
+          voiceoverEnabled: requestVoiceoverEnabled,
+          sfxEnabled: requestSfxEnabled,
+        });
+  const renderAspectRatio =
+    typeof body.aspectRatio === 'string' ? body.aspectRatio : '9:16';
+  const respectSafeZone =
+    (typeof body.respectSafeZone === 'boolean'
+      ? body.respectSafeZone
+      : renderAspectRatio === '9:16') && renderAspectRatio === '9:16';
+  const job: RenderJob = {
+    id: jobId,
+    createdAt: Date.now(),
+    scenes: curatedScenes,
+    userAssets: normalizeUserAssets(body.userAssets),
+    visualStyle: normalizeVisualStyleValue(body.visualStyle, studioSettings.visualStyle),
+    aspectRatio: renderAspectRatio,
+    fps,
+    voiceoverEnabled: Boolean(body.voiceoverEnabled),
+    cleanBrollMode: body.cleanBrollMode === true,
+    respectSafeZone,
+    voiceProvider: normalizeVoiceProvider(
+      body.voiceProvider,
+      studioSettings.voiceProvider,
+    ),
+    voiceId: typeof body.voiceId === 'string' ? body.voiceId : studioSettings.voiceId,
+    modelId: typeof body.modelId === 'string' ? body.modelId : studioSettings.voiceModelId,
+    voiceStability: clampNumber(body.stability, studioSettings.voiceStability, 0, 1),
+    voiceSimilarityBoost: clampNumber(
+      body.similarityBoost,
+      studioSettings.voiceSimilarityBoost,
+      0,
+      1,
+    ),
+    voiceStyle: clampNumber(body.style, studioSettings.voiceStyle, 0, 1),
+    voiceSpeakerBoost:
+      typeof body.speakerBoost === 'boolean'
+        ? body.speakerBoost
+        : studioSettings.voiceSpeakerBoost,
+    voiceSpeed: clampNumber(body.speed, studioSettings.voiceSpeed, 0.7, 1.2),
+    sfxEnabled: Boolean(body.sfxEnabled),
+    sfxVolume,
+    sfxMode: requestedSfxMode,
+    backgroundPreset: requestedBackgroundPreset,
+    brandKit,
+    scriptLanguage: normalizeVideoLanguage(
+      body.language ?? body.scriptLanguage,
+      studioSettings.scriptLanguage,
+    ),
+    scriptDepth: normalizeScriptDepth(body.scriptDepth, studioSettings.scriptDepth),
+    creativeCodeMode: normalizeCreativeCodeMode(
+      body.creativeCodeMode,
+      studioSettings.creativeCodeMode,
+    ),
+    scriptPacing: normalizeScriptPacing(body.scriptPacing, studioSettings.scriptPacing),
+    captionAnimationStyle: normalizeCaptionAnimationStyle(
+      body.captionStyle ?? body.captionAnimationStyle,
+      studioSettings.captionAnimationStyle,
+    ),
+    captionColors: normalizeCaptionColors(
+      body.captionColors ?? studioSettings.captionColors,
+      brandKit,
+    ),
+    captionBottomOffset: normalizeCaptionBottomOffset(
+      body.captionBottomOffset ?? studioSettings.captionBottomOffset,
+    ),
+    captionSize: normalizeCaptionSize(
+      body.captionSize ?? studioSettings.captionSize,
+    ),
+    wordsPerScreen: normalizeWordsPerScreen(
+      body.wordsPerScreen,
+      studioSettings.wordsPerScreen,
+    ),
+    captionsEnabled:
+      Boolean(body.captionsEnabled) && Boolean(body.voiceoverEnabled),
+    enable25D: false,
+    elevenlabsKey,
+    uiLanguage: normalizeUiLanguage(body.uiLanguage),
+    status: 'queued',
+  };
+
+  const videoTitle = deriveVideoTitle(job, topic);
+  job.title = videoTitle;
+  job.outputName = makeOutputName(videoTitle, job.id, job.createdAt);
+
+  return { ok: true, job, topic };
+}
+
+async function prepareRenderJobForRender(
+  job: RenderJob,
+  topic: string,
+  onLog?: (level: 'info' | 'success' | 'warn' | 'error', message: string) => void,
+): Promise<{ generatedAudio: number; plannedFrames: number; usage: UsageDelta }> {
+  // Generate the selected ElevenLabs voice for EVERY scene before Remotion starts.
+  // Each scene duration is then measured from the produced MP3 with ffprobe.
+  const prepLog = (level: 'info' | 'success' | 'warn' | 'error', message: string) => {
+    const prefix = level === 'error' ? '[render:error]' : '[render]';
+    console.log(`${prefix} ${redactSecretText(message)}`);
+    onLog?.(level, message);
+  };
+  const generatedAudio = await prepareSceneAudio(job, prepLog);
+  job.audioPrepared = true;
+
+  const plannedFrames = job.scenes.reduce(
+    (total, scene) => total + sceneDurationInFrames(scene, job.fps),
+    0,
+  );
+  const renderUsage: UsageDelta = {
+    ttsCharacters: job.usage?.ttsCharacters || 0,
+    ttsCalls: job.usage?.ttsCalls || 0,
+    ttsUsd: job.usage?.ttsUsd || 0,
+    renderedFrames: plannedFrames,
+    renderJobs: 1,
+    renderUsd: 0,
+  };
+  recordUsage(renderUsage);
+
+  const videoData = buildParentVideoData(job);
+  job.videoData = videoData;
+  writeJsonFile(DATA_FILE, videoData);
+
+  const project = normalizeProjectState({
+    topic:
+      topic ||
+      readProjectState()?.topic ||
+      readParentData()?.meta?.topic ||
+      '',
+    scenes: job.scenes,
+    userAssets: job.userAssets,
+    voiceProvider: job.voiceProvider,
+    voiceId: job.voiceId,
+    voiceModelId: job.modelId,
+    voiceStability: job.voiceStability,
+    voiceSimilarityBoost: job.voiceSimilarityBoost,
+    voiceStyle: job.voiceStyle,
+    voiceSpeakerBoost: job.voiceSpeakerBoost,
+    voiceSpeed: job.voiceSpeed,
+    voiceoverEnabled: job.voiceoverEnabled,
+    cleanBrollMode: job.cleanBrollMode,
+    visualStyle: job.visualStyle,
+    aspectRatio: job.aspectRatio,
+    fps: job.fps,
+    scriptLanguage: job.scriptLanguage,
+    scriptDepth: job.scriptDepth,
+    creativeCodeMode: job.creativeCodeMode,
+    scriptPacing: job.scriptPacing,
+    captionAnimationStyle: job.captionAnimationStyle,
+    captionColors: job.captionColors,
+    captionBottomOffset: job.captionBottomOffset,
+    captionSize: job.captionSize,
+    wordsPerScreen: job.wordsPerScreen,
+    captionsEnabled: job.captionsEnabled,
+    respectSafeZone: job.respectSafeZone,
+    brandKit: job.brandKit,
+    sfxEnabled: job.sfxEnabled,
+    sfxVolume: job.sfxVolume,
+    sfxMode: job.sfxMode,
+    backgroundPreset: job.backgroundPreset,
+    updatedAt: Date.now(),
+  });
+  if (project) saveProjectState(project);
+
+  return { generatedAudio, plannedFrames, usage: renderUsage };
+}
+
+interface ExportPipelineHooks {
+  keys: ResolvedApiKeys;
+  onStep: (
+    step: ExportStepId,
+    status: 'pending' | 'active' | 'completed' | 'error',
+    progress: number,
+  ) => void;
+  onLog: (
+    step: ExportStepId,
+    level: 'info' | 'success' | 'warn' | 'error',
+    message: string,
+  ) => void;
+  onEvent: (eventName: string, payload: Record<string, unknown>) => void;
+  onComplete: () => void;
+}
+
+async function runExportJobPipeline(job: RenderJob, hooks: ExportPipelineHooks): Promise<void> {
+  const tr = (ar: string, en: string) => uiText(job, ar, en);
+  try {
+    const exportKeys = hooks.keys;
+    throwIfExportCancelled(job.id);
+    // Step 1 — Audio & exact timing.
+    hooks.onStep('audio', 'active', 5);
+    hooks.onLog(
+      'audio',
+      'info',
+      job.tweakInstruction
+        ? tr(
+            `التعديل السريع على ${job.scenes.length} مشاهد — الحفاظ على التوقيت والصوت الحاليين.`,
+            `Quick tweak across ${job.scenes.length} scenes — preserving current timing and audio.`,
+          )
+        : job.voiceoverEnabled
+          ? tr(
+              `تقسيم السكربت الصوتي المعتمد إلى ${job.scenes.length} مشاهد/جمل كاملة — المدة تُحسب من صوت ElevenLabs الفعلي بدون تمديد.`,
+              `Splitting the approved voiceover script into ${job.scenes.length} complete scenes/sentences — duration follows the real generated audio with no padding.`,
+            )
+          : tr(
+              `وضع الإخراج البصري المباشر من البرومبت الرئيسي إلى ${job.scenes.length} مشهداً — المدة المستهدفة: ${
+                job.targetDuration === 'auto'
+                  ? 'تلقائية'
+                  : `${job.targetDuration}s`
+              } (بدون تعليق صوتي).`,
+              `Visual-only mode from the master prompt into ${job.scenes.length} scenes — target duration: ${
+                job.targetDuration === 'auto'
+                  ? 'auto'
+                  : `${job.targetDuration}s`
+              } (no voiceover).`,
+            ),
+    );
+    if (job.tweakInstruction) {
+      const missingAudio = job.scenes.some(
+        (scene) =>
+          job.voiceoverEnabled &&
+          !normalizeAudioSrc(scene.audioSrc || scene.audioDataUrl),
+      );
+      if (missingAudio) {
+        hooks.onLog(
+          'audio',
+          'info',
+          tr(
+            'التعديل السريع: بعض المشاهد لا تملك صوتاً محفوظاً — سيتم تجهيز الصوت المفقود فقط.',
+            'Quick tweak: some scenes have no saved audio — only the missing audio will be prepared.',
+          ),
+        );
+        const generated = await prepareSceneAudio(job, (level, message) =>
+          hooks.onLog('audio', level, message),
+        );
+        hooks.onLog(
+          'audio',
+          'success',
+          tr(
+            `تم تجهيز ${generated} مقطع صوتي مفقود مع إعادة استخدام الصوت المخزن للمشاهد الأخرى.`,
+            `Prepared ${generated} missing audio segment(s) while reusing cached audio for the other scenes.`,
+          ),
+        );
+      } else {
+        hooks.onLog(
+          'audio',
+          'success',
+          job.voiceoverEnabled
+            ? tr(
+                'التعديل السريع: إعادة استخدام التعليق الصوتي الحالي بالكامل دون إعادة توليد.',
+                'Quick tweak: reusing the full current voiceover without regenerating.',
+              )
+            : tr(
+                'التعديل السريع: وضع الإخراج البصري المباشر — الحفاظ على التوقيت البصري الحالي دون TTS.',
+                'Quick tweak: visual-only mode — preserving current visual timing without TTS.',
+              ),
+        );
+      }
+      job.audioPrepared = true;
+    } else if (job.voiceoverEnabled) {
+      const generated = await prepareSceneAudio(job, (level, message) =>
+        hooks.onLog('audio', level, message),
+      );
+      job.audioPrepared = true;
+      hooks.onLog(
+        'audio',
+        'success',
+        tr(
+          `تم تجهيز ${generated} مقطع صوتي عبر ElevenLabs وقياس المدد الفعلية لكل مشهد.`,
+          `Prepared ${generated} voiceover audio segment(s) and measured the real duration of every scene.`,
+        ),
+      );
+      if (job.usage) {
+        recordUsage({
+          ttsCharacters: job.usage.ttsCharacters,
+          ttsCalls: job.usage.ttsCalls,
+          ttsUsd: job.usage.ttsUsd,
+        });
+      }
+    } else {
+      const totalSeconds =
+        job.targetDuration === 'auto' ? 60 : Number(job.targetDuration);
+      applyPromptOnlyPacing(job.scenes, job.targetDuration, job.fps);
+      job.audioPrepared = true;
+      hooks.onLog(
+        'audio',
+        'success',
+        tr(
+          `وضع الإخراج البصري المباشر — بدون TTS، تم ضبط ${job.scenes.length} مشهداً على ${Math.round(
+            totalSeconds * job.fps,
+          )} إطاراً (${totalSeconds}s @ ${job.fps}fps).`,
+          `Visual-only mode — no TTS; set ${job.scenes.length} scenes to ${Math.round(
+            totalSeconds * job.fps,
+          )} frames (${totalSeconds}s @ ${job.fps}fps).`,
+        ),
+      );
+    }
+
+    const plannedFrames = job.scenes.reduce(
+      (total, scene) => total + sceneDurationInFrames(scene, job.fps),
+      0,
+    );
+    hooks.onLog(
+      'audio',
+      'success',
+      tr(
+        `التوقيت النهائي: ${plannedFrames} إطاراً بمعدل ${job.fps}fps.`,
+        `Final timing: ${plannedFrames} frames at ${job.fps}fps.`,
+      ),
+    );
+    syncExportProject(job);
+    resetActiveCompositionMetadata(job);
+    hooks.onStep('audio', 'completed', 30);
+    throwIfExportCancelled(job.id);
+
+    // Step 2 — Real opencode headless scene coding.
+    hooks.onStep('code', 'active', 34);
+    const generatedSnapshot = job.tweakInstruction
+      ? snapshotGeneratedSceneFiles()
+      : null;
+    if (job.tweakInstruction) {
+      hooks.onLog(
+        'code',
+        'info',
+        tr(
+          'التعديل السريع: opencode سيعدل مشاهد src/generated الحالية دون إعادة توليدها.',
+          'Quick tweak: opencode will edit the current src/generated scenes without regenerating them.',
+        ),
+      );
+    } else {
+      hooks.onLog(
+        'code',
+        'info',
+        tr(
+          'تشغيل opencode headless لكتابة مشاهد Remotion مخصصة في src/generated/.',
+          'Running opencode headless to write bespoke Remotion scenes in src/generated/.',
+        ),
+      );
+      const removed = cleanGeneratedTsxCache();
+      if (removed.length > 0) {
+        hooks.onLog(
+          'code',
+          'info',
+          tr(
+            `تنظيف ${removed.length} مكوّن مولّد سابق.`,
+            `Cleaned ${removed.length} previously generated component(s).`,
+          ),
+        );
+      }
+    }
+    const openCodePrompt = job.tweakInstruction
+      ? buildOpenCodeTweakPrompt(job, job.tweakInstruction)
+      : buildOpenCodeScenePrompt(job);
+    let codeProgress = 34;
+    const codeProgressTimer = setInterval(() => {
+      if (isExportCancelled(job.id)) return;
+      codeProgress = Math.min(
+        68,
+        codeProgress + Math.max(1, Math.round((68 - codeProgress) * 0.12)),
+      );
+      hooks.onStep('code', 'active', codeProgress);
+    }, 1500);
+    let openCodeFailure = '';
+    try {
+      await runOpenCodeExport(job, openCodePrompt, (level, message) =>
+        hooks.onLog('code', level, message),
+      );
+    } catch (error) {
+      clearInterval(codeProgressTimer);
+      if (job.tweakInstruction && generatedSnapshot) {
+        restoreGeneratedSceneFiles(generatedSnapshot);
+      }
+      if (isExportCancelled(job.id)) throw error;
+      const message =
+        error instanceof Error
+          ? error.message
+          : tr('فشل تشغيل opencode.', 'opencode failed to run.');
+      openCodeFailure = message;
+      hooks.onLog('code', 'error', message);
+      if (job.tweakInstruction) throw error;
+      hooks.onLog(
+        'code',
+        'warn',
+        tr(
+          'تعذر تشغيل opencode — سيتم بناء المشاهد عبر مولّد المشاهد الاحتياطي، وسيظهر تنبيه واضح إن استخدمنا القوالب الافتراضية.',
+          'opencode could not run — switching to the scene-generation fallback. A clear warning will appear if built-in templates are used.',
+        ),
+      );
+    } finally {
+      clearInterval(codeProgressTimer);
+    }
+    throwIfExportCancelled(job.id);
+
+    const preValidationSanitize = sanitizeGeneratedSceneFiles(
+      listGeneratedSceneComponentNames(),
+    );
+    if (preValidationSanitize.changed.length > 0) {
+      hooks.onLog(
+        'code',
+        'info',
+        tr(
+          `تم تطبيق الإصلاح التلقائي قبل التحقق على ${preValidationSanitize.changed.join(', ')}.`,
+          `Applied deterministic pre-validation fixes to ${preValidationSanitize.changed.join(', ')}.`,
+        ),
+      );
+    }
+
+    const sanitizedSfxFiles = sanitizeGeneratedSfxFiles();
+    if (sanitizedSfxFiles.length > 0) {
+      hooks.onLog(
+        'code',
+        'info',
+        tr(
+          `تم تنظيف مؤثرات المشاهد لتبقى ناعمة ومتزامنة مع الحركة دون أي جرس أو نغمة نهاية (${sanitizedSfxFiles.length} ملف).`,
+          `Sanitized scene SFX to stay event-synced and subtle with no ending bells or fanfares (${sanitizedSfxFiles.length} file(s)).`,
+        ),
+      );
+    }
+
+    if (job.tweakInstruction) {
+      const targetIndexes = resolveTweakTargetIndexes(job);
+      if (targetIndexes.length > 0 && generatedSnapshot) {
+        const targetNames = targetIndexes
+          .map((index) => expectedGeneratedNamesForJob(job)[index])
+          .filter((name): name is string => Boolean(name));
+        restoreGeneratedSceneFilesExcept(
+          generatedSnapshot,
+          new Set(targetNames),
+        );
+      }
+      const sourceErrors = validateTweakSceneSources(
+        job,
+        targetIndexes.length > 0 ? targetIndexes : undefined,
+      );
+      if (sourceErrors.length > 0) {
+        restoreGeneratedSceneFiles(generatedSnapshot!);
+        throw new Error(
+          tr(
+            `فشل التحقق من ملفات التعديل السريع وتم استرجاع النسخة السابقة: ${sourceErrors.join(' | ')}`,
+            `Quick-tweak source validation failed and the previous version was restored: ${sourceErrors.join(' | ')}`,
+          ),
+        );
+      }
+      const validation = await validateGeneratedScenes();
+      if (!validation.ok) {
+        restoreGeneratedSceneFiles(generatedSnapshot!);
+        throw new Error(
+          tr(
+            `فشل التحقق من TypeScript للتعديل السريع وتم استرجاع النسخة السابقة: ${validation.errors}`,
+            `Quick-tweak TypeScript validation failed and the previous version was restored: ${validation.errors}`,
+          ),
+        );
+      }
+      attachGeneratedComponents(job, true);
+      if (targetIndexes.length > 0) {
+        const targetComponentNames = expectedGeneratedNamesForJob(job);
+        const changedTargetIndexes = targetIndexes.filter((index) => {
+          const componentName = targetComponentNames[index];
+          if (!componentName) return false;
+          const before = generatedSnapshot?.get(`${componentName}.tsx`);
+          const after = readGeneratedComponentSource(componentName);
+          return Boolean(after && after !== before && !after.includes('ZOEDIT_FALLBACK'));
+        });
+        const targetSceneNumbers = changedTargetIndexes.map((index) => index + 1);
+        const targetSet = new Set(targetSceneNumbers);
+        const previousFallbacks = normalizeFallbackSceneNumbers(
+          job.fallbackScenes,
+          job.scenes.length,
+        );
+        const remainingFallbacks = previousFallbacks.filter(
+          (sceneNumber) => !targetSet.has(sceneNumber),
+        );
+        if (remainingFallbacks.length !== previousFallbacks.length) {
+          job.fallbackScenes = remainingFallbacks;
+          hooks.onEvent('fallback', {
+            used: job.fallbackScenes.length > 0,
+            reason: job.fallbackScenes.length > 0 ? job.fallbackReason || null : null,
+            sceneNumbers: job.fallbackScenes,
+            clearedScenes: targetSceneNumbers.filter((sceneNumber) =>
+              previousFallbacks.includes(sceneNumber),
+            ),
+          });
+          hooks.onLog(
+            'code',
+            'success',
+            tr(
+              `تم اجتياز التحقق للمشاهد ${targetSceneNumbers.join(', ')} — أُزيل تنبيه القالب الاحتياطي من الخط الزمني.`,
+              `Scenes ${targetSceneNumbers.join(', ')} passed validation cleanly — their fallback warnings were removed from the timeline.`,
+            ),
+          );
+        }
+      }
+    } else {
+      const fallbackAttempts = buildChatAttempts(
+        studioSettings.aiProvider,
+        studioSettings.aiModel,
+        exportKeys,
+      );
+      const finalizeResult = await finalizeGeneratedSceneSet(job, {
+        attempts: fallbackAttempts,
+        keys: exportKeys,
+        onLog: (level, message) => hooks.onLog('code', level, message),
+        initialFailure: openCodeFailure || undefined,
+      });
+      if (finalizeResult.aiScenes.length > 0) {
+        hooks.onLog(
+          'code',
+          'success',
+          tr(
+            `تم إنقاذ ${finalizeResult.aiScenes.length} مشهداً عبر مولّد الذكاء الاصطناعي الاحتياطي (${finalizeResult.aiScenes.join(', ')}).`,
+            `Recovered ${finalizeResult.aiScenes.length} scene(s) with the AI scene-generation fallback (${finalizeResult.aiScenes.join(', ')}).`,
+          ),
+        );
+      }
+      if (finalizeResult.fallbackUsed) {
+        job.fallbackUsed = true;
+        job.fallbackReason =
+          finalizeResult.fallbackReason ||
+          tr(
+            'تعذر توليد مشاهد مخصصة، فتم استخدام القوالب الافتراضية.',
+            'Bespoke scene generation failed, so the built-in templates were used.',
+          );
+        const newFallbackScenes = fallbackSceneNumbersForNames(
+          job,
+          finalizeResult.templateScenes,
+        );
+        job.fallbackScenes = mergeFallbackSceneNumbers(
+          job.fallbackScenes,
+          newFallbackScenes,
+        );
+        hooks.onEvent('fallback', {
+          used: true,
+          reason: job.fallbackReason,
+          templateScenes: finalizeResult.templateScenes,
+          sceneNumbers: job.fallbackScenes,
+          newSceneNumbers: newFallbackScenes,
+        });
+        hooks.onLog(
+          'code',
+          'warn',
+          tr(
+            `تنبيه: تم التحويل إلى القوالب الافتراضية — ${job.fallbackReason}`,
+            `Warning: fell back to built-in templates — ${job.fallbackReason}`,
+          ),
+        );
+      }
+
+      const assetResult = ensureUserAssetsRendered(job);
+      if (assetResult.injected.length > 0) {
+        hooks.onLog(
+          'code',
+          'success',
+          tr(
+            `تم ضمان ظهور كل أصول المستخدم في المشاهد: ${assetResult.injected
+              .map((asset) => asset.originalName || asset.filename)
+              .join(', ')}.`,
+            `Guaranteed every uploaded asset is rendered on screen: ${assetResult.injected
+              .map((asset) => asset.originalName || asset.filename)
+              .join(', ')}.`,
+          ),
+        );
+      }
+      if (assetResult.stillMissing.length > 0) {
+        hooks.onLog(
+          'code',
+          'warn',
+          tr(
+            `تعذر إدراج بعض الأصول المرفوعة: ${assetResult.stillMissing
+              .map((asset) => asset.originalName || asset.filename)
+              .join(', ')}.`,
+            `Could not place some uploaded assets: ${assetResult.stillMissing
+              .map((asset) => asset.originalName || asset.filename)
+              .join(', ')}.`,
+          ),
+        );
+      }
+
+      let validation = await validateGeneratedScenes();
+      if (!validation.ok) {
+        console.log(
+          `[export] generated scenes failed TypeScript validation:\n${validation.errors}`,
+        );
+        hooks.onLog(
+          'code',
+          'warn',
+          tr(
+            `مشاهد opencode لم تجتز TypeScript — سيتم إصلاح المشاهد المتأثرة فقط. ${validation.errors}`,
+            `Generated scenes failed TypeScript — repairing only the affected scenes. ${validation.errors}`,
+          ),
+        );
+        const repairResult = await repairFailingGeneratedScenes(
+          job,
+          validation.errors,
+          {
+            attempts: fallbackAttempts,
+            keys: exportKeys,
+            onLog: (level, message) => hooks.onLog('code', level, message),
+          },
+        );
+        let changedNames = repairResult.changedNames;
+        if (
+          changedNames.length === 0 &&
+          /src[\\/]generated[\\/]index\.ts/.test(validation.errors)
+        ) {
+          syncGeneratedRegistry();
+          changedNames = ['index.ts'];
+        }
+        if (changedNames.length > 0) {
+          validation = await validateGeneratedScenes();
+        }
+        if (!validation.ok) {
+          console.log(
+            `[export] generated scenes still failed after targeted repair:\n${validation.errors}`,
+          );
+          throw new Error(
+            tr(
+              `تعذر التحقق من مشاهد Remotion المولّدة بعد إصلاح المشاهد المتأثرة فقط: ${validation.errors}`,
+              `Could not validate the generated Remotion scenes after repairing only the affected scenes: ${validation.errors}`,
+            ),
+          );
+        }
+        const healedSceneNames = repairResult.healedNames.filter(
+          (name) => name !== 'index.ts',
+        );
+        if (healedSceneNames.length > 0) {
+          hooks.onLog(
+            'code',
+            'success',
+            tr(
+              `تم إصلاح المشاهد ${healedSceneNames.join(', ')} تلقائياً بعد محاولة إصلاح واحدة موجهة.`,
+              `Self-healed scenes ${healedSceneNames.join(', ')} with one targeted retry.`,
+            ),
+          );
+        }
+        const fallbackSceneNames = repairResult.fallbackNames.filter(
+          (name) => name !== 'index.ts',
+        );
+        if (fallbackSceneNames.length > 0) {
+          job.fallbackUsed = true;
+          job.fallbackReason =
+            job.fallbackReason ||
+            tr(
+              `تم إصلاح المشاهد المتأثرة (${fallbackSceneNames.join(', ')}) بقوالب بديلة بعد فشل محاولة الإصلاح التلقائي.`,
+              `Repaired the affected scenes (${fallbackSceneNames.join(', ')}) with fallback templates after the self-heal retry also failed.`,
+            );
+          const newFallbackScenes = fallbackSceneNumbersForNames(
+            job,
+            fallbackSceneNames,
+          );
+          job.fallbackScenes = mergeFallbackSceneNumbers(
+            job.fallbackScenes,
+            newFallbackScenes,
+          );
+          hooks.onEvent('fallback', {
+            used: true,
+            reason: job.fallbackReason,
+            templateScenes: fallbackSceneNames,
+            sceneNumbers: job.fallbackScenes,
+            newSceneNumbers: newFallbackScenes,
+          });
+          hooks.onLog(
+            'code',
+            'warn',
+            tr(
+              `تنبيه: تم إصلاح المشاهد ${fallbackSceneNames.join(', ')} بقوالب بديلة — ${validation.errors}`,
+              `Warning: repaired scenes ${fallbackSceneNames.join(', ')} with fallback templates — ${validation.errors}`,
+            ),
+          );
+        }
+        const repairedAssets = ensureUserAssetsRendered(job);
+        if (repairedAssets.injected.length > 0) {
+          hooks.onLog(
+            'code',
+            'success',
+            tr(
+              `أعيد إدراج أصول المستخدم بعد الإصلاح: ${repairedAssets.injected
+                .map((asset) => asset.originalName || asset.filename)
+                .join(', ')}.`,
+              `Reinserted uploaded assets after repair: ${repairedAssets.injected
+                .map((asset) => asset.originalName || asset.filename)
+                .join(', ')}.`,
+            ),
+          );
+        }
+        if (repairedAssets.injected.length > 0) {
+          const postAssetValidation = await validateGeneratedScenes();
+          if (!postAssetValidation.ok) {
+            throw new Error(
+              tr(
+                `تعذر التحقق من مشاهد أصول المستخدم بعد الإصلاح: ${postAssetValidation.errors}`,
+                `Could not validate the user-asset scenes after repair: ${postAssetValidation.errors}`,
+              ),
+            );
+          }
+        }
+        hooks.onLog(
+          'code',
+          healedSceneNames.length > 0 && fallbackSceneNames.length === 0
+            ? 'success'
+            : 'warn',
+          tr(
+            `تمت معالجة المشاهد المتأثرة فقط (${changedNames.join(', ')}): إصلاح تلقائي ${healedSceneNames.length} وقالب احتياطي ${fallbackSceneNames.length}.`,
+            `Handled only the affected scenes (${changedNames.join(', ')}): ${healedSceneNames.length} self-healed, ${fallbackSceneNames.length} fallback.`,
+          ),
+        );
+      }
+      attachGeneratedComponents(job);
+    }
+    syncExportProject(job);
+    const videoData = buildParentVideoData(job, job.masterPrompt);
+    job.videoData = videoData;
+    writeJsonFile(DATA_FILE, videoData);
+
+    let generatedChars = 0;
+    for (const scene of job.scenes) {
+      if (!scene.generatedComponent) continue;
+      try {
+        generatedChars += fs.statSync(
+          path.join(GENERATED_DIR, `${scene.generatedComponent}.tsx`),
+        ).size;
+      } catch {
+        // ignore
+      }
+    }
+    const inputTokens = Math.max(1, Math.round(openCodePrompt.length / 4));
+    const outputTokens = Math.max(1, Math.round(generatedChars / 4));
+    recordUsage({
+      aiInputTokens: inputTokens,
+      aiOutputTokens: outputTokens,
+      aiCalls: 1,
+      aiUsd: estimateAiUsd(studioSettings.aiModel, inputTokens, outputTokens),
+      aiModel: studioSettings.aiModel,
+    });
+    hooks.onLog(
+      'code',
+      'success',
+      job.tweakInstruction
+        ? tr(
+            `تم تطبيق التعديل السريع على ${job.scenes.length} مشهداً مع الحفاظ على الصوت الحالي.`,
+            `Applied the quick tweak across ${job.scenes.length} scenes while preserving current audio.`,
+          )
+        : tr(
+            `opencode كتب ${job.scenes.length} مشهداً مخصصاً وأُضيفت إلى سجل src/generated.`,
+            `opencode wrote ${job.scenes.length} bespoke scenes and registered them in src/generated.`,
+          ),
+    );
+    hooks.onStep('code', 'completed', 70);
+    throwIfExportCancelled(job.id);
+
+    // Step 3 — Render final MP4 and register it.
+    hooks.onStep('render', 'active', 74);
+    const renderVideoData = buildParentVideoData(job, job.masterPrompt);
+    job.videoData = renderVideoData;
+    writeJsonFile(DATA_FILE, renderVideoData);
+    const renderFrames = job.scenes.reduce(
+      (total, scene) => total + sceneDurationInFrames(scene, job.fps),
+      0,
+    );
+    recordUsage({
+      renderedFrames: renderFrames,
+      renderJobs: 1,
+      renderUsd: 0,
+    });
+    hooks.onLog(
+      'render',
+      'info',
+      tr(
+        `بدء تصيير MainComposition (${job.aspectRatio} @ ${job.fps}fps).`,
+        `Starting MainComposition render (${job.aspectRatio} @ ${job.fps}fps).`,
+      ),
+    );
+
+    const result = await renderJobWithSceneCache(
+      job,
+      renderVideoData,
+      (progress) => {
+        hooks.onStep('render', 'active', Math.min(99, 74 + Math.round(progress * 0.25)));
+      },
+      (level, message) => hooks.onLog('render', level, message),
+      (remainingSec) => hooks.onEvent('time', { remainingSec, updatedAt: Date.now() }),
+    );
+
+    job.status = 'completed';
+    job.outputPath = result.outputPath;
+    job.outputFile = result.outputFile;
+    try {
+      job.outputSize = fs.statSync(result.outputPath).size;
+    } catch {
+      job.outputSize = undefined;
+    }
+    registerMediaTitle(job.outputName, job.title || job.masterPrompt || job.id, job.id);
+    syncExportProject(job);
+    saveRenderProjectSnapshot(job);
+    hooks.onStep('render', 'completed', 100);
+    hooks.onLog(
+      'render',
+      'success',
+      tr(
+        `اكتمل التصدير: ${result.outputFile}`,
+        `Export complete: ${result.outputFile}`,
+      ),
+    );
+    hooks.onComplete();
+  } catch (error) {
+    if (isExportCancelled(job.id)) {
+      job.status = 'cancelled';
+      job.error = tr(
+        'تم إيقاف عملية التصدير بواسطة المستخدم.',
+        'Export was cancelled by the user.',
+      );
+      hooks.onEvent('cancelled', { jobId: job.id, message: job.error });
+    } else {
+      job.status = 'error';
+      job.error =
+        error instanceof Error
+          ? error.message
+          : tr('فشلت عملية التصدير.', 'Export failed.');
+      hooks.onEvent('error', { message: job.error });
+    }
+  } finally {
+    exportStreamEmitters.delete(job.id);
+    releaseExportLock(job.id);
+  }
+}
+
+interface RenderPipelineHooks {
+  onStep: (event: {
+    step: 'script' | 'voices' | 'sync' | 'render';
+    status: 'pending' | 'active' | 'completed' | 'error';
+    progress: number;
+  }) => void;
+  onLog: (
+    step: 'script' | 'voices' | 'sync' | 'render',
+    level: 'info' | 'success' | 'warn' | 'error',
+    message: string,
+  ) => void;
+  onEvent: (eventName: string, payload: Record<string, unknown>) => void;
+  onComplete: () => void;
+}
+
+async function runRenderJobPipeline(job: RenderJob, hooks: RenderPipelineHooks): Promise<void> {
+  const tr = (ar: string, en: string) => uiText(job, ar, en);
+  const buildTimings = () => {
+    let cursorFrame = 0;
+    return job.scenes.map((scene, index) => {
+      const frames = sceneDurationInFrames(scene, job.fps);
+      const startFrame = cursorFrame;
+      cursorFrame += frames;
+      return { index: index + 1, id: scene.id, startFrame, durationInFrames: frames };
+    });
+  };
+  let timings = buildTimings();
+  let totalDurationSec = job.scenes.reduce((acc, s) => acc + s.durationSec, 0);
+  let totalFrames = Math.round(totalDurationSec * job.fps);
+
+  const refreshTimings = () => {
+    timings = buildTimings();
+    totalDurationSec = job.scenes.reduce((acc, s) => acc + s.durationSec, 0);
+    totalFrames = timings.reduce((total, timing) => total + timing.durationInFrames, 0);
+  };
+
+  hooks.onStep({ step: 'script', status: 'active', progress: 10 });
+  hooks.onLog(
+    'script',
+    'info',
+    tr(
+      `تجهيز ${job.scenes.length} مشاهد في src/data.json بنمط ${job.visualStyle}`,
+      `Preparing ${job.scenes.length} scenes in src/data.json using ${job.visualStyle} style`,
+    ),
+  );
+  let videoData = buildParentVideoData(job);
+  job.videoData = videoData;
+  writeJsonFile(DATA_FILE, videoData);
+  hooks.onStep({ step: 'script', status: 'completed', progress: 25 });
+  hooks.onLog(
+    'script',
+    'success',
+    tr(
+      'تمت مزامنة السكربت مع src/data.json في مشروع Remotion.',
+      'Script synced with src/data.json in the Remotion project.',
+    ),
+  );
+
+  hooks.onStep({ step: 'voices', status: 'active', progress: 35 });
+  if (job.voiceoverEnabled) {
+    hooks.onLog(
+      'voices',
+      'info',
+      tr(
+        `المسار الصوتي ${job.modelId} جاهز للصوت ${job.voiceId.slice(0, 8)} عبر public/audio.`,
+        `Voice track (${job.voiceProvider}) is ready for voice ${job.voiceId.slice(0, 12)} via public/audio.`,
+      ),
+    );
+  } else {
+    hooks.onLog(
+      'voices',
+      'warn',
+      tr(
+        'التعليق الصوتي معطّل — سيتم التصيير بدون تعليق صوتي.',
+        'Voiceover is disabled — rendering without voiceover.',
+      ),
+    );
+  }
+  const audioCount = job.audioPrepared
+    ? job.scenes.filter((scene) => Boolean(scene.audioSrc)).length
+    : await prepareSceneAudio(job, (level, message) =>
+        hooks.onLog('voices', level, message),
+      );
+  if (job.audioPrepared) {
+    hooks.onLog(
+      'voices',
+      'success',
+      tr(
+        `تم تجهيز ${audioCount} ملف صوتي عبر ElevenLabs قبل بدء التصيير مع قياس المدد الفعلية.`,
+        `Prepared ${audioCount} voiceover audio file(s) before rendering with measured real durations.`,
+      ),
+    );
+  }
+  videoData = buildParentVideoData(job);
+  job.videoData = videoData;
+  writeJsonFile(DATA_FILE, videoData);
+  refreshTimings();
+  hooks.onStep({ step: 'voices', status: 'completed', progress: 50 });
+  hooks.onLog(
+    'voices',
+    'success',
+    tr(
+      `تم تجهيز ${audioCount} ملف صوتي في public/audio وربطها بـ src/data.json.`,
+      `Prepared ${audioCount} audio file(s) in public/audio and linked them to src/data.json.`,
+    ),
+  );
+
+  hooks.onStep({ step: 'sync', status: 'active', progress: 60 });
+  hooks.onLog(
+    'sync',
+    'info',
+    tr(
+      `الجدول الزمني: ${totalFrames} إطاراً بمعدل ${job.fps}fps (${totalDurationSec.toFixed(1)} ثانية).`,
+      `Timeline: ${totalFrames} frames at ${job.fps}fps (${totalDurationSec.toFixed(1)} seconds).`,
+    ),
+  );
+  hooks.onLog(
+    'sync',
+    job.sfxEnabled ? 'success' : 'warn',
+    job.sfxEnabled
+      ? tr(
+          `المؤثرات الصوتية مفعّلة بمستوى ${Math.round(job.sfxVolume * 100)}% باستخدام public/sfx.`,
+          `SFX are enabled at ${Math.round(job.sfxVolume * 100)}% using public/sfx.`,
+        )
+      : tr(
+          'المؤثرات الصوتية معطّلة لهذا التصيير.',
+          'SFX are disabled for this render.',
+        ),
+  );
+  hooks.onStep({ step: 'sync', status: 'completed', progress: 75 });
+  hooks.onLog(
+    'sync',
+    'success',
+    tr(
+      `اكتملت مزامنة ${timings.length} مشاهد مع MainComposition.`,
+      `Synced ${timings.length} scenes with MainComposition.`,
+    ),
+  );
+
+  hooks.onStep({ step: 'render', status: 'active', progress: 82 });
+  hooks.onLog(
+    'render',
+    'info',
+    tr(
+      `بدء remotion render MainComposition (${job.aspectRatio} @ ${job.fps}fps, concurrency=2)...`,
+      `Starting remotion render MainComposition (${job.aspectRatio} @ ${job.fps}fps, concurrency=2)...`,
+    ),
+  );
+
+  try {
+    const result = await renderJobWithSceneCache(
+      job,
+      videoData,
+      (progress) => {
+        hooks.onStep({
+          step: 'render',
+          status: 'active',
+          progress: Math.min(99, 82 + Math.round(progress * 0.17)),
+        });
+      },
+      (level, message) => hooks.onLog('render', level, message),
+      (remainingSec) =>
+        hooks.onEvent('time', {
+          remainingSec,
+          updatedAt: Date.now(),
+        }),
+    );
+
+    job.status = 'completed';
+    job.outputPath = result.outputPath;
+    job.outputFile = result.outputFile;
+    try {
+      job.outputSize = fs.statSync(result.outputPath).size;
+    } catch {
+      job.outputSize = undefined;
+    }
+    registerMediaTitle(job.outputName, job.title || job.id, job.id);
+
+    hooks.onStep({ step: 'render', status: 'completed', progress: 100 });
+    hooks.onLog(
+      'render',
+      'success',
+      tr(
+        `اكتمل تصيير MainComposition إلى ${result.outputFile}.`,
+        `MainComposition render complete: ${result.outputFile}.`,
+      ),
+    );
+    hooks.onComplete();
+  } catch (error) {
+    job.status = 'error';
+    job.error =
+      error instanceof Error
+        ? error.message
+        : tr('فشل تصيير Remotion.', 'Remotion render failed.');
+    hooks.onStep({ step: 'render', status: 'error', progress: 100 });
+    hooks.onLog('render', 'error', job.error);
+    hooks.onEvent('error', { message: job.error });
+  }
+}
+
+const API_CANCELLED_REASON = 'Job was cancelled.';
+
+function cancelJobExecution(jobId: string, reason: string): boolean {
+  const job = renderJobs.get(jobId);
+  const holdsExportLock = activeExportLock?.jobId === jobId;
+  if (!job && !holdsExportLock) return false;
+
+  cancelledExportJobs.add(jobId);
+  killAllExportProcesses();
+
+  if (job && job.status !== 'completed') {
+    job.status = 'cancelled';
+    job.error = reason;
+  }
+
+  const emit = exportStreamEmitters.get(jobId);
+  if (emit) {
+    emit('cancelled', { jobId, message: reason });
+  }
+
+  releaseExportLock(jobId);
+  return true;
+}
+
+async function executeStudioJob(
+  type: ApiJobType,
+  body: Record<string, unknown>,
+  hooks: StudioJobHooks,
+): Promise<StudioJobResult> {
+  const cancelledResult = (error?: string | null): StudioJobResult => ({
+    status: 'cancelled',
+    error: error || API_CANCELLED_REASON,
+    title: null,
+    output: null,
+  });
+  const failedResult = (error: string, title: string | null = null): StudioJobResult => ({
+    status: 'failed',
+    error,
+    title,
+    output: null,
+  });
+
+  // Respect the single-slot render lock shared with the dashboard export/render routes.
+  while (exportLockIsActive()) {
+    if (hooks.isCancelled()) return cancelledResult();
+    await delay(1500);
+  }
+  if (hooks.isCancelled()) return cancelledResult();
+
+  let job: RenderJob;
+  let topic = '';
+  if (type === 'render') {
+    const built = buildRenderJob(body as RenderJobBody, resolveApiKeys());
+    if (!built.ok) return failedResult(built.error);
+    job = built.job;
+    topic = built.topic;
+  } else {
+    const built = buildExportJob(body as ExportJobBody, resolveApiKeys());
+    if (!built.ok) return failedResult(built.error);
+    job = built.job;
+    topic = built.topic;
+  }
+
+  if (!acquireExportLock(job.id)) {
+    return failedResult('Another export started while this job was waiting. Submit the job again.');
+  }
+  hooks.onRenderJobCreated(job.id);
+  renderJobs.set(job.id, job);
+
+  if (hooks.isCancelled()) {
+    releaseExportLock(job.id);
+    return cancelledResult();
+  }
+
+  try {
+    if (type === 'render') {
+      await prepareRenderJobForRender(job, topic, (level, message) =>
+        hooks.onLog('voices', level, message),
+      );
+      await runRenderJobPipeline(job, {
+        onStep: (event) => hooks.onStep(event.step, event.status, event.progress),
+        onLog: (step, level, message) => hooks.onLog(step, level, message),
+        onEvent: hooks.onEvent,
+        onComplete: hooks.onComplete,
+      });
+    } else {
+      job.status = 'rendering';
+      await runExportJobPipeline(job, {
+        keys: resolveApiKeys(),
+        onStep: hooks.onStep,
+        onLog: hooks.onLog,
+        onEvent: hooks.onEvent,
+        onComplete: hooks.onComplete,
+      });
+    }
+  } catch (error) {
+    job.status = 'error';
+    job.error = summarizeFailure(error, 'Video job failed.');
+  } finally {
+    releaseExportLock(job.id);
+  }
+
+  if (job.status === 'completed') {
+    const outputPath = job.outputPath || renderOutputPath(job);
+    const file = job.outputFile || path.relative(PROJECT_ROOT, outputPath);
+    return {
+      status: 'completed',
+      error: null,
+      title: job.title || null,
+      output: {
+        file,
+        name: job.outputName || path.basename(outputPath),
+        sizeBytes: job.outputSize ?? null,
+      },
+    };
+  }
+  if (job.status === 'cancelled' || hooks.isCancelled()) {
+    return { ...cancelledResult(job.error), title: job.title || null };
+  }
+  return failedResult(job.error || 'Video job failed.', job.title || null);
+}
+
+function listStudioProjects(): StudioProjectsPayload {
+  const project = readProjectState();
+  const videos = listMediaFiles(OUT_DIR, 'video', '/api/media/video');
+  return {
+    current: project
+      ? {
+          topic: project.topic,
+          sceneCount: project.scenes.length,
+          aspectRatio: project.aspectRatio,
+          fps: project.fps,
+          updatedAt: project.updatedAt,
+          voiceoverEnabled: project.voiceoverEnabled,
+          scenes: project.scenes.slice(0, 40).map((scene, index) => ({
+            index: index + 1,
+            id: scene.id,
+            title: scene.title,
+            durationSec: scene.durationSec,
+            generatedComponent: scene.generatedComponent ?? null,
+          })),
+        }
+      : null,
+    renders: videos.slice(0, 100).map((video) => ({
+      name: video.name,
+      title: video.title ?? null,
+      sizeBytes: video.size,
+      modifiedAt: video.modified,
+      url: video.url,
+      hasProjectState: Boolean(video.hasState),
+      ...(video.downloadName ? { downloadName: video.downloadName } : {}),
+    })),
+  };
+}
+
+function listStudioAssets(): StudioAssetsPayload {
+  let sfxFiles: string[] = [];
+  try {
+    sfxFiles = fs
+      .readdirSync(SFX_DIR, { withFileTypes: true })
+      .filter((entry) => entry.isFile() && /[.](wav|mp3|ogg|m4a)$/i.test(entry.name))
+      .map((entry) => entry.name)
+      .sort();
+  } catch {
+    sfxFiles = [];
+  }
+
+  let audioFiles: string[] = [];
+  try {
+    audioFiles = listMediaFiles(AUDIO_DIR, 'audio', '/audio').map((file) => file.name);
+  } catch {
+    audioFiles = [];
+  }
+
+  let userAssets: StudioAssetsPayload['userAssets'] = [];
+  try {
+    userAssets = listUserAssets().map((asset) => ({
+      id: asset.id,
+      filename: asset.filename,
+      originalName: asset.originalName,
+      mimeType: asset.mimeType,
+      size: asset.size,
+      role: asset.role,
+      note: asset.note,
+      url: asset.url,
+      createdAt: asset.createdAt,
+    }));
+  } catch {
+    userAssets = [];
+  }
+
+  let mapDatasets: StudioAssetsPayload['mapDatasets'] = [];
+  try {
+    mapDatasets = listMapDatasets()
+      .slice(0, 48)
+      .map((dataset) => ({
+        id: dataset.id,
+        filename: dataset.filename,
+        format: dataset.format,
+        featureCount: dataset.featureCount,
+      }));
+  } catch {
+    mapDatasets = [];
+  }
+
+  let icons: StudioAssetsPayload['icons'] = { libraries: [], sceneImportableCount: 0 };
+  try {
+    const inventory = getLibraryInventory();
+    icons = {
+      libraries: inventory.sceneLibraries
+        .filter((library) => library.category === 'icons')
+        .map((library) => ({
+          name: library.name,
+          version: library.version,
+          description: library.description ?? '',
+        })),
+      sceneImportableCount: inventory.sceneLibraries.length,
+    };
+  } catch {
+    icons = { libraries: [], sceneImportableCount: 0 };
+  }
+
+  return {
+    userAssets,
+    sfx: { catalog: Array.from(SFX_CATALOG_IDS), files: sfxFiles },
+    audio: { count: audioFiles.length, files: audioFiles.slice(0, 100) },
+    icons,
+    mapDatasets,
+  };
+}
+
+const studioCore: StudioCore = {
+  validateJobRequest(type, body) {
+    if (type === 'generate') {
+      const built = buildExportJob(body as ExportJobBody, resolveApiKeys());
+      return built.ok ? { ok: true } : { ok: false, status: built.status, error: built.error };
+    }
+    const built = buildRenderJob(body as RenderJobBody, resolveApiKeys());
+    return built.ok ? { ok: true } : { ok: false, status: built.status, error: built.error };
+  },
+  expandCurrentProject(body) {
+    const project = readProjectState();
+    if (!project || project.scenes.length === 0) return null;
+    const rest: Record<string, unknown> = { ...body };
+    delete rest.project;
+    const defaults: Record<string, unknown> = {
+      visualStyle: project.visualStyle,
+      aspectRatio: project.aspectRatio,
+      fps: project.fps,
+      voiceoverEnabled: project.voiceoverEnabled,
+      cleanBrollMode: project.cleanBrollMode,
+      respectSafeZone: project.respectSafeZone,
+      voiceProvider: project.voiceProvider,
+      voiceId: project.voiceId,
+      modelId: project.voiceModelId,
+      stability: project.voiceStability,
+      similarityBoost: project.voiceSimilarityBoost,
+      style: project.voiceStyle,
+      speakerBoost: project.voiceSpeakerBoost,
+      speed: project.voiceSpeed,
+      sfxEnabled: project.sfxEnabled,
+      sfxVolume: project.sfxVolume,
+      sfxMode: project.sfxMode,
+      backgroundPreset: project.backgroundPreset,
+      brandKit: project.brandKit,
+      scriptLanguage: project.scriptLanguage,
+      scriptDepth: project.scriptDepth,
+      creativeCodeMode: project.creativeCodeMode,
+      scriptPacing: project.scriptPacing,
+      captionStyle: project.captionAnimationStyle,
+      captionColors: project.captionColors,
+      captionBottomOffset: project.captionBottomOffset,
+      captionSize: project.captionSize,
+      wordsPerScreen: project.wordsPerScreen,
+      captionsEnabled: project.captionsEnabled,
+      userAssets: project.userAssets,
+      topic: project.topic,
+    };
+    return { ...defaults, ...rest, scenes: project.scenes };
+  },
+  executeJob: executeStudioJob,
+  cancelJobExecution,
+  listProjects: listStudioProjects,
+  listAssets: listStudioAssets,
+};
+
 async function startServer() {
   process.once('SIGHUP', () => shutdownDashboard(129));
   process.once('SIGINT', () => shutdownDashboard(130));
@@ -9918,8 +11694,9 @@ async function startServer() {
   app.disable('x-powered-by');
 
   app.use((req: Request, res: Response, next: NextFunction) => {
+    const apiSurface = isApiSurfacePath(req.path);
     const host = (req.headers.host || '').trim().toLowerCase();
-    if (!ALLOWED_HOSTS.has(host)) {
+    if (!apiSurface && !ALLOWED_HOSTS.has(host)) {
       res.status(403).type('text/plain').send('Forbidden');
       return;
     }
@@ -9935,9 +11712,28 @@ async function startServer() {
       req.path.startsWith('/api/settings') ||
       req.path.startsWith('/api/live-balances') ||
       req.path.startsWith('/api/usage') ||
-      req.path.startsWith('/api/project')
+      req.path.startsWith('/api/project') ||
+      apiSurface
     ) {
       res.setHeader('Cache-Control', 'no-store');
+    }
+
+    if (apiSurface) {
+      // Machine clients (REST API / MCP) authenticate with a bearer token instead
+      // of browser origin checks, so they work behind Nginx/Cloudflare or locally.
+      res.setHeader('Access-Control-Allow-Origin', req.headers.origin || '*');
+      res.setHeader('Vary', 'Origin');
+      res.setHeader(
+        'Access-Control-Allow-Headers',
+        'Authorization, Content-Type, Accept, x-api-key, mcp-session-id, mcp-protocol-version, last-event-id',
+      );
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
+      if (req.method === 'OPTIONS') {
+        res.status(204).end();
+        return;
+      }
+      next();
+      return;
     }
 
     if (STATE_CHANGING_METHODS.has(req.method)) {
@@ -13191,102 +14987,16 @@ async function startServer() {
   });
 
   app.post('/api/export/start', async (req: Request, res: Response) => {
-    const body = (req.body || {}) as {
-      prompt?: unknown;
-      targetDuration?: unknown;
-      aspectRatio?: unknown;
-      fps?: unknown;
-      brandKit?: unknown;
-      palette?: unknown;
-      voiceoverEnabled?: unknown;
-      voiceProvider?: unknown;
-      voiceId?: unknown;
-      modelId?: unknown;
-      stability?: unknown;
-      similarityBoost?: unknown;
-      style?: unknown;
-      speakerBoost?: unknown;
-      speed?: unknown;
-      sfxEnabled?: unknown;
-      sfxVolume?: unknown;
-      scriptLanguage?: unknown;
-      language?: unknown;
-      captionsEnabled?: unknown;
-      captionStyle?: unknown;
-      captionAnimationStyle?: unknown;
-      captionColors?: unknown;
-      captionBottomOffset?: unknown;
-      captionSize?: unknown;
-      enable25D?: unknown;
-      cleanBrollMode?: unknown;
-      respectSafeZone?: unknown;
-      tweakInstruction?: unknown;
-      targetSceneId?: unknown;
-      targetSceneIndex?: unknown;
-      targetSceneIds?: unknown;
-      targetSceneIndexes?: unknown;
-      fixMode?: unknown;
-      voiceoverScript?: unknown;
-      userAssets?: unknown;
-      uiLanguage?: unknown;
-    };
-
-    const prompt =
-      typeof body.prompt === 'string' ? body.prompt.trim().slice(0, 24000) : '';
-    const approvedVoiceoverScript =
-      typeof body.voiceoverScript === 'string'
-        ? body.voiceoverScript.trim().slice(0, 24000)
-        : '';
-    const tweakInstruction =
-      typeof body.tweakInstruction === 'string'
-        ? body.tweakInstruction.trim().slice(0, 1200)
-        : '';
-    const project = tweakInstruction ? readProjectState() : null;
+    const body = (req.body || {}) as ExportJobBody;
     const requestLanguage = normalizeUiLanguage(body.uiLanguage);
     const requestText = (ar: string, en: string) => (requestLanguage === 'en' ? en : ar);
-    if (tweakInstruction && (!project || project.scenes.length === 0)) {
-      res.status(400).json({
-        error: requestText(
-          'لا توجد مشاهد مولّدة لتعديلها. أنشئ فيديو أولاً ثم استخدم التعديل السريع.',
-          'There are no generated scenes to edit. Create a video first, then use Quick Tweak.',
-        ),
-      });
+    const built = buildExportJob(body, resolveApiKeys(req));
+    if (!built.ok) {
+      res.status(built.status).json({ error: built.error });
       return;
     }
-    if (!prompt && !tweakInstruction) {
-      res.status(400).json({
-        error: requestText(
-          'يرجى كتابة برومبت الفيديو الرئيسي أولاً.',
-          'Please write the main video prompt first.',
-        ),
-      });
-      return;
-    }
-    if (tweakInstruction && project) {
-      project.scenes.forEach((scene, index) => {
-        if (
-          !scene.generatedComponent &&
-          fs.existsSync(path.join(GENERATED_DIR, `Scene${index + 1}.tsx`))
-        ) {
-          scene.generatedComponent = `Scene${index + 1}`;
-        }
-      });
-      const missing = project.scenes.filter(
-        (scene) =>
-          !scene.generatedComponent ||
-          !isValidGeneratedComponentName(scene.generatedComponent) ||
-          !fs.existsSync(path.join(GENERATED_DIR, `${scene.generatedComponent}.tsx`)),
-      );
-      if (missing.length > 0) {
-        res.status(400).json({
-          error: requestText(
-            'ملفات المشاهد المولّدة غير موجودة. أعد إنشاء الفيديو أولاً ثم استخدم التعديل السريع.',
-            'The generated scene files are missing. Regenerate the video first, then use Quick Tweak.',
-          ),
-        });
-        return;
-      }
-    }
+    const { job, scenes, targetDuration } = built;
+
     if (exportLockIsActive()) {
       res.status(409).json({
         error: requestText(
@@ -13297,246 +15007,7 @@ async function startServer() {
       return;
     }
 
-    const { elevenlabsKey } = resolveApiKeys(req);
-    const jobId = crypto.randomUUID();
-    const targetDuration = tweakInstruction
-      ? undefined
-      : normalizeTargetDuration(body.targetDuration);
-    const projectAspect = project?.aspectRatio;
-    const aspectRatio =
-      body.aspectRatio === '16:9' || body.aspectRatio === '1:1' || body.aspectRatio === '9:16'
-        ? body.aspectRatio
-        : projectAspect === '16:9' || projectAspect === '1:1' || projectAspect === '9:16'
-          ? projectAspect
-          : studioSettings.aspectRatio;
-    const requestedFps = Number(body.fps);
-    const projectFps = project?.fps;
-    const fps =
-      requestedFps === 30 || requestedFps === 60
-        ? requestedFps
-        : projectFps === 30 || projectFps === 60
-          ? projectFps
-          : 60;
-    const brandKit = brandKitWithActivePalette(
-      body.brandKit ?? project?.brandKit ?? studioSettings.brandKit,
-      body.palette,
-    );
-    const voiceoverEnabled = tweakInstruction
-      ? typeof body.voiceoverEnabled === 'boolean'
-        ? body.voiceoverEnabled
-        : Boolean(project?.voiceoverEnabled)
-      : Boolean(body.voiceoverEnabled);
-    const sfxEnabled = tweakInstruction
-      ? typeof body.sfxEnabled === 'boolean'
-        ? body.sfxEnabled
-        : Boolean(project?.sfxEnabled)
-      : Boolean(body.sfxEnabled);
-    const requestedSfxVolume = Number(body.sfxVolume);
-    const sfxVolume = Number.isFinite(requestedSfxVolume)
-      ? Math.min(1, Math.max(0, requestedSfxVolume))
-      : project?.sfxVolume ?? studioSettings.sfxVolume;
-    const scriptLanguage = normalizeVideoLanguage(
-      body.language ?? body.scriptLanguage,
-      normalizeVideoLanguage(project?.scriptLanguage, studioSettings.scriptLanguage),
-    );
-    const captionsEnabled =
-      (tweakInstruction
-        ? typeof body.captionsEnabled === 'boolean'
-          ? body.captionsEnabled
-          : Boolean(project?.captionsEnabled)
-        : Boolean(body.captionsEnabled)) && voiceoverEnabled;
-    const captionAnimationStyle = normalizeCaptionAnimationStyle(
-      body.captionStyle ??
-        body.captionAnimationStyle ??
-        (tweakInstruction ? project?.captionAnimationStyle : undefined),
-      project?.captionAnimationStyle || studioSettings.captionAnimationStyle,
-    );
-    const captionColors = normalizeCaptionColors(
-      body.captionColors ??
-        (tweakInstruction ? project?.captionColors : undefined) ??
-        studioSettings.captionColors,
-      brandKit,
-    );
-    const captionBottomOffset = normalizeCaptionBottomOffset(
-      body.captionBottomOffset ??
-        (tweakInstruction ? project?.captionBottomOffset : undefined) ??
-        studioSettings.captionBottomOffset,
-      DEFAULT_CAPTION_BOTTOM_OFFSET,
-    );
-    const captionSize = normalizeCaptionSize(
-      body.captionSize ??
-        (tweakInstruction ? project?.captionSize : undefined) ??
-        studioSettings.captionSize,
-      DEFAULT_CAPTION_SIZE,
-    );
-    const enable25D = body.enable25D === true;
-    const cleanBrollMode = tweakInstruction
-      ? typeof body.cleanBrollMode === 'boolean'
-        ? body.cleanBrollMode
-        : Boolean(project?.cleanBrollMode)
-      : body.cleanBrollMode === true;
-    const respectSafeZone =
-      (typeof body.respectSafeZone === 'boolean'
-        ? body.respectSafeZone
-        : tweakInstruction
-          ? Boolean(project?.respectSafeZone)
-          : aspectRatio === '9:16') && aspectRatio === '9:16';
-    const scenes =
-      tweakInstruction && project
-        ? project.scenes
-        : buildExportScenes({
-            jobId,
-            prompt,
-            targetDuration: targetDuration ?? 'auto',
-            voiceoverEnabled,
-            sfxEnabled,
-            language: scriptLanguage,
-            spokenScript: voiceoverEnabled
-              ? approvedVoiceoverScript || prompt
-              : undefined,
-          });
-
-    const fixMode = body.fixMode === true && Boolean(tweakInstruction);
-    let tweakTargetSceneIndexes: number[] = [];
-    if (tweakInstruction) {
-      const requestedTargetSceneIds = [
-        ...(Array.isArray(body.targetSceneIds) ? body.targetSceneIds : []),
-        ...(typeof body.targetSceneId === 'string' ? [body.targetSceneId] : []),
-      ]
-        .filter((value): value is string => typeof value === 'string' && Boolean(value.trim()))
-        .map((value) => value.trim());
-      const idTargets: number[] = [];
-      for (const requestedId of requestedTargetSceneIds) {
-        const byId = scenes.findIndex((scene) => scene.id === requestedId);
-        if (byId >= 0) idTargets.push(byId);
-      }
-      if (idTargets.length > 0) {
-        tweakTargetSceneIndexes.push(...idTargets);
-      } else {
-        const requestedTargetSceneIndexes = [
-          ...(Array.isArray(body.targetSceneIndexes) ? body.targetSceneIndexes : []),
-          ...(body.targetSceneIndex !== undefined ? [body.targetSceneIndex] : []),
-        ];
-        for (const raw of requestedTargetSceneIndexes) {
-          const requestedIndex = Math.floor(Number(raw));
-          if (
-            Number.isInteger(requestedIndex) &&
-            requestedIndex >= 1 &&
-            requestedIndex <= scenes.length
-          ) {
-            tweakTargetSceneIndexes.push(requestedIndex - 1);
-          }
-        }
-      }
-      if (fixMode && tweakTargetSceneIndexes.length === 0) {
-        const fallbackNumbers = normalizeFallbackSceneNumbers(
-          project?.fallbackScenes,
-          scenes.length,
-        );
-        tweakTargetSceneIndexes = fallbackNumbers.map((sceneNumber) => sceneNumber - 1);
-      }
-      tweakTargetSceneIndexes = Array.from(new Set(tweakTargetSceneIndexes)).sort(
-        (left, right) => left - right,
-      );
-    }
-    const tweakTargetSceneIndex = tweakTargetSceneIndexes[0];
-    const initialFallbackScenes = tweakInstruction
-      ? normalizeFallbackSceneNumbers(project?.fallbackScenes, scenes.length)
-      : [];
-
-    if (!tweakInstruction && !voiceoverEnabled) {
-      applyPromptOnlyPacing(scenes, targetDuration, fps);
-    }
-
-    const requestedUserAssets = normalizeUserAssets(
-      body.userAssets ?? (tweakInstruction ? project?.userAssets : undefined),
-    );
-
-    const job: RenderJob = {
-      id: jobId,
-      createdAt: Date.now(),
-      scenes,
-      userAssets: requestedUserAssets,
-      visualStyle: 'stickman',
-      aspectRatio,
-      fps,
-      voiceoverEnabled,
-      cleanBrollMode,
-      respectSafeZone,
-      voiceProvider: normalizeVoiceProvider(
-        body.voiceProvider,
-        project?.voiceProvider ?? studioSettings.voiceProvider,
-      ),
-      voiceId:
-        typeof body.voiceId === 'string' && body.voiceId.trim()
-          ? body.voiceId.trim()
-          : project?.voiceId || studioSettings.voiceId,
-      modelId:
-        typeof body.modelId === 'string' && body.modelId.trim()
-          ? body.modelId.trim()
-          : project?.voiceModelId || studioSettings.voiceModelId,
-      voiceStability: clampNumber(
-        body.stability,
-        project?.voiceStability ?? studioSettings.voiceStability,
-        0,
-        1,
-      ),
-      voiceSimilarityBoost: clampNumber(
-        body.similarityBoost,
-        project?.voiceSimilarityBoost ?? studioSettings.voiceSimilarityBoost,
-        0,
-        1,
-      ),
-      voiceStyle: clampNumber(
-        body.style,
-        project?.voiceStyle ?? studioSettings.voiceStyle,
-        0,
-        1,
-      ),
-      voiceSpeakerBoost:
-        typeof body.speakerBoost === 'boolean'
-          ? body.speakerBoost
-          : (project?.voiceSpeakerBoost ?? studioSettings.voiceSpeakerBoost),
-      voiceSpeed: clampNumber(
-        body.speed,
-        project?.voiceSpeed ?? studioSettings.voiceSpeed,
-        0.7,
-        1.2,
-      ),
-      sfxEnabled,
-      sfxVolume,
-      sfxMode: 'auto',
-      backgroundPreset: project?.backgroundPreset || 'ai-free',
-      brandKit,
-      scriptLanguage,
-      scriptDepth: project?.scriptDepth || studioSettings.scriptDepth,
-      creativeCodeMode: project?.creativeCodeMode || 'creative',
-      scriptPacing: project?.scriptPacing || studioSettings.scriptPacing,
-      captionAnimationStyle,
-      captionColors,
-      captionBottomOffset,
-      captionSize,
-      wordsPerScreen: project?.wordsPerScreen || studioSettings.wordsPerScreen,
-      captionsEnabled,
-      enable25D,
-      elevenlabsKey,
-      uiLanguage: normalizeUiLanguage(body.uiLanguage),
-      masterPrompt: prompt || project?.topic || '',
-      tweakInstruction: tweakInstruction || undefined,
-      tweakTargetSceneIndex,
-      tweakTargetSceneIndexes:
-        tweakTargetSceneIndexes.length > 0 ? tweakTargetSceneIndexes : undefined,
-      fixMode,
-      targetDuration,
-      fallbackScenes: initialFallbackScenes,
-      status: 'queued',
-    };
-
-    const videoTitle = deriveVideoTitle(job, prompt || project?.topic || '');
-    job.title = videoTitle;
-    job.outputName = makeOutputName(videoTitle, job.id, job.createdAt);
-
-    if (!acquireExportLock(jobId)) {
+    if (!acquireExportLock(job.id)) {
       res.status(409).json({
         error: requestText(
           'هناك مهمة تصدير قيد التنفيذ بالفعل. انتظر اكتمالها قبل البدء من جديد.',
@@ -13550,7 +15021,7 @@ async function startServer() {
       resetActiveCompositionMetadata(job);
       syncExportProject(job);
     } catch (error) {
-      releaseExportLock(jobId);
+      releaseExportLock(job.id);
       console.error('[export] failed to reset active composition metadata', error);
       res.status(500).json({
         error: requestText(
@@ -13561,13 +15032,13 @@ async function startServer() {
       return;
     }
 
-    renderJobs.set(jobId, job);
+    renderJobs.set(job.id, job);
     res.json({
-      jobId,
-      mode: tweakInstruction ? 'tweak' : 'full',
+      jobId: job.id,
+      mode: job.tweakInstruction ? 'tweak' : 'full',
       targetDuration,
-      fps,
-      aspectRatio,
+      fps: job.fps,
+      aspectRatio: job.aspectRatio,
       totalScenes: scenes.length,
       totalDurationSec: scenes.reduce((total, scene) => total + scene.durationSec, 0),
       outputFile: path.relative(PROJECT_ROOT, renderOutputPath(job)),
@@ -13739,641 +15210,14 @@ async function startServer() {
 
     const runPipeline = async () => {
       try {
-        const exportKeys = resolveApiKeys(req);
-        throwIfExportCancelled(job.id);
-        // Step 1 — Audio & exact timing.
-        sendStep('audio', 'active', 5);
-        sendLog(
-          'audio',
-          'info',
-          job.tweakInstruction
-            ? tr(
-                `التعديل السريع على ${job.scenes.length} مشاهد — الحفاظ على التوقيت والصوت الحاليين.`,
-                `Quick tweak across ${job.scenes.length} scenes — preserving current timing and audio.`,
-              )
-            : job.voiceoverEnabled
-              ? tr(
-                  `تقسيم السكربت الصوتي المعتمد إلى ${job.scenes.length} مشاهد/جمل كاملة — المدة تُحسب من صوت ElevenLabs الفعلي بدون تمديد.`,
-                  `Splitting the approved voiceover script into ${job.scenes.length} complete scenes/sentences — duration follows the real generated audio with no padding.`,
-                )
-              : tr(
-                  `وضع الإخراج البصري المباشر من البرومبت الرئيسي إلى ${job.scenes.length} مشهداً — المدة المستهدفة: ${
-                    job.targetDuration === 'auto'
-                      ? 'تلقائية'
-                      : `${job.targetDuration}s`
-                  } (بدون تعليق صوتي).`,
-                  `Visual-only mode from the master prompt into ${job.scenes.length} scenes — target duration: ${
-                    job.targetDuration === 'auto'
-                      ? 'auto'
-                      : `${job.targetDuration}s`
-                  } (no voiceover).`,
-                ),
-        );
-        if (job.tweakInstruction) {
-          const missingAudio = job.scenes.some(
-            (scene) =>
-              job.voiceoverEnabled &&
-              !normalizeAudioSrc(scene.audioSrc || scene.audioDataUrl),
-          );
-          if (missingAudio) {
-            sendLog(
-              'audio',
-              'info',
-              tr(
-                'التعديل السريع: بعض المشاهد لا تملك صوتاً محفوظاً — سيتم تجهيز الصوت المفقود فقط.',
-                'Quick tweak: some scenes have no saved audio — only the missing audio will be prepared.',
-              ),
-            );
-            const generated = await prepareSceneAudio(job, (level, message) =>
-              sendLog('audio', level, message),
-            );
-            sendLog(
-              'audio',
-              'success',
-              tr(
-                `تم تجهيز ${generated} مقطع صوتي مفقود مع إعادة استخدام الصوت المخزن للمشاهد الأخرى.`,
-                `Prepared ${generated} missing audio segment(s) while reusing cached audio for the other scenes.`,
-              ),
-            );
-          } else {
-            sendLog(
-              'audio',
-              'success',
-              job.voiceoverEnabled
-                ? tr(
-                    'التعديل السريع: إعادة استخدام التعليق الصوتي الحالي بالكامل دون إعادة توليد.',
-                    'Quick tweak: reusing the full current voiceover without regenerating.',
-                  )
-                : tr(
-                    'التعديل السريع: وضع الإخراج البصري المباشر — الحفاظ على التوقيت البصري الحالي دون TTS.',
-                    'Quick tweak: visual-only mode — preserving current visual timing without TTS.',
-                  ),
-            );
-          }
-          job.audioPrepared = true;
-        } else if (job.voiceoverEnabled) {
-          const generated = await prepareSceneAudio(job, (level, message) =>
-            sendLog('audio', level, message),
-          );
-          job.audioPrepared = true;
-          sendLog(
-            'audio',
-            'success',
-            tr(
-              `تم تجهيز ${generated} مقطع صوتي عبر ElevenLabs وقياس المدد الفعلية لكل مشهد.`,
-              `Prepared ${generated} voiceover audio segment(s) and measured the real duration of every scene.`,
-            ),
-          );
-          if (job.usage) {
-            recordUsage({
-              ttsCharacters: job.usage.ttsCharacters,
-              ttsCalls: job.usage.ttsCalls,
-              ttsUsd: job.usage.ttsUsd,
-            });
-          }
-        } else {
-          const totalSeconds =
-            job.targetDuration === 'auto' ? 60 : Number(job.targetDuration);
-          applyPromptOnlyPacing(job.scenes, job.targetDuration, job.fps);
-          job.audioPrepared = true;
-          sendLog(
-            'audio',
-            'success',
-            tr(
-              `وضع الإخراج البصري المباشر — بدون TTS، تم ضبط ${job.scenes.length} مشهداً على ${Math.round(
-                totalSeconds * job.fps,
-              )} إطاراً (${totalSeconds}s @ ${job.fps}fps).`,
-              `Visual-only mode — no TTS; set ${job.scenes.length} scenes to ${Math.round(
-                totalSeconds * job.fps,
-              )} frames (${totalSeconds}s @ ${job.fps}fps).`,
-            ),
-          );
-        }
-
-        const plannedFrames = job.scenes.reduce(
-          (total, scene) => total + sceneDurationInFrames(scene, job.fps),
-          0,
-        );
-        sendLog(
-          'audio',
-          'success',
-          tr(
-            `التوقيت النهائي: ${plannedFrames} إطاراً بمعدل ${job.fps}fps.`,
-            `Final timing: ${plannedFrames} frames at ${job.fps}fps.`,
-          ),
-        );
-        syncExportProject(job);
-        resetActiveCompositionMetadata(job);
-        sendStep('audio', 'completed', 30);
-        throwIfExportCancelled(job.id);
-
-        // Step 2 — Real opencode headless scene coding.
-        sendStep('code', 'active', 34);
-        const generatedSnapshot = job.tweakInstruction
-          ? snapshotGeneratedSceneFiles()
-          : null;
-        if (job.tweakInstruction) {
-          sendLog(
-            'code',
-            'info',
-            tr(
-              'التعديل السريع: opencode سيعدل مشاهد src/generated الحالية دون إعادة توليدها.',
-              'Quick tweak: opencode will edit the current src/generated scenes without regenerating them.',
-            ),
-          );
-        } else {
-          sendLog(
-            'code',
-            'info',
-            tr(
-              'تشغيل opencode headless لكتابة مشاهد Remotion مخصصة في src/generated/.',
-              'Running opencode headless to write bespoke Remotion scenes in src/generated/.',
-            ),
-          );
-          const removed = cleanGeneratedTsxCache();
-          if (removed.length > 0) {
-            sendLog(
-              'code',
-              'info',
-              tr(
-                `تنظيف ${removed.length} مكوّن مولّد سابق.`,
-                `Cleaned ${removed.length} previously generated component(s).`,
-              ),
-            );
-          }
-        }
-        const openCodePrompt = job.tweakInstruction
-          ? buildOpenCodeTweakPrompt(job, job.tweakInstruction)
-          : buildOpenCodeScenePrompt(job);
-        let codeProgress = 34;
-        const codeProgressTimer = setInterval(() => {
-          if (isExportCancelled(job.id)) return;
-          codeProgress = Math.min(
-            68,
-            codeProgress + Math.max(1, Math.round((68 - codeProgress) * 0.12)),
-          );
-          sendStep('code', 'active', codeProgress);
-        }, 1500);
-        let openCodeFailure = '';
-        try {
-          await runOpenCodeExport(job, openCodePrompt, (level, message) =>
-            sendLog('code', level, message),
-          );
-        } catch (error) {
-          clearInterval(codeProgressTimer);
-          if (job.tweakInstruction && generatedSnapshot) {
-            restoreGeneratedSceneFiles(generatedSnapshot);
-          }
-          if (isExportCancelled(job.id)) throw error;
-          const message =
-            error instanceof Error
-              ? error.message
-              : tr('فشل تشغيل opencode.', 'opencode failed to run.');
-          openCodeFailure = message;
-          sendLog('code', 'error', message);
-          if (job.tweakInstruction) throw error;
-          sendLog(
-            'code',
-            'warn',
-            tr(
-              'تعذر تشغيل opencode — سيتم بناء المشاهد عبر مولّد المشاهد الاحتياطي، وسيظهر تنبيه واضح إن استخدمنا القوالب الافتراضية.',
-              'opencode could not run — switching to the scene-generation fallback. A clear warning will appear if built-in templates are used.',
-            ),
-          );
-        } finally {
-          clearInterval(codeProgressTimer);
-        }
-        throwIfExportCancelled(job.id);
-
-        const preValidationSanitize = sanitizeGeneratedSceneFiles(
-          listGeneratedSceneComponentNames(),
-        );
-        if (preValidationSanitize.changed.length > 0) {
-          sendLog(
-            'code',
-            'info',
-            tr(
-              `تم تطبيق الإصلاح التلقائي قبل التحقق على ${preValidationSanitize.changed.join(', ')}.`,
-              `Applied deterministic pre-validation fixes to ${preValidationSanitize.changed.join(', ')}.`,
-            ),
-          );
-        }
-
-        const sanitizedSfxFiles = sanitizeGeneratedSfxFiles();
-        if (sanitizedSfxFiles.length > 0) {
-          sendLog(
-            'code',
-            'info',
-            tr(
-              `تم تنظيف مؤثرات المشاهد لتبقى ناعمة ومتزامنة مع الحركة دون أي جرس أو نغمة نهاية (${sanitizedSfxFiles.length} ملف).`,
-              `Sanitized scene SFX to stay event-synced and subtle with no ending bells or fanfares (${sanitizedSfxFiles.length} file(s)).`,
-            ),
-          );
-        }
-
-        if (job.tweakInstruction) {
-          const targetIndexes = resolveTweakTargetIndexes(job);
-          if (targetIndexes.length > 0 && generatedSnapshot) {
-            const targetNames = targetIndexes
-              .map((index) => expectedGeneratedNamesForJob(job)[index])
-              .filter((name): name is string => Boolean(name));
-            restoreGeneratedSceneFilesExcept(
-              generatedSnapshot,
-              new Set(targetNames),
-            );
-          }
-          const sourceErrors = validateTweakSceneSources(
-            job,
-            targetIndexes.length > 0 ? targetIndexes : undefined,
-          );
-          if (sourceErrors.length > 0) {
-            restoreGeneratedSceneFiles(generatedSnapshot!);
-            throw new Error(
-              tr(
-                `فشل التحقق من ملفات التعديل السريع وتم استرجاع النسخة السابقة: ${sourceErrors.join(' | ')}`,
-                `Quick-tweak source validation failed and the previous version was restored: ${sourceErrors.join(' | ')}`,
-              ),
-            );
-          }
-          const validation = await validateGeneratedScenes();
-          if (!validation.ok) {
-            restoreGeneratedSceneFiles(generatedSnapshot!);
-            throw new Error(
-              tr(
-                `فشل التحقق من TypeScript للتعديل السريع وتم استرجاع النسخة السابقة: ${validation.errors}`,
-                `Quick-tweak TypeScript validation failed and the previous version was restored: ${validation.errors}`,
-              ),
-            );
-          }
-          attachGeneratedComponents(job, true);
-          if (targetIndexes.length > 0) {
-            const targetComponentNames = expectedGeneratedNamesForJob(job);
-            const changedTargetIndexes = targetIndexes.filter((index) => {
-              const componentName = targetComponentNames[index];
-              if (!componentName) return false;
-              const before = generatedSnapshot?.get(`${componentName}.tsx`);
-              const after = readGeneratedComponentSource(componentName);
-              return Boolean(after && after !== before && !after.includes('ZOEDIT_FALLBACK'));
-            });
-            const targetSceneNumbers = changedTargetIndexes.map((index) => index + 1);
-            const targetSet = new Set(targetSceneNumbers);
-            const previousFallbacks = normalizeFallbackSceneNumbers(
-              job.fallbackScenes,
-              job.scenes.length,
-            );
-            const remainingFallbacks = previousFallbacks.filter(
-              (sceneNumber) => !targetSet.has(sceneNumber),
-            );
-            if (remainingFallbacks.length !== previousFallbacks.length) {
-              job.fallbackScenes = remainingFallbacks;
-              sendEvent('fallback', {
-                used: job.fallbackScenes.length > 0,
-                reason: job.fallbackScenes.length > 0 ? job.fallbackReason || null : null,
-                sceneNumbers: job.fallbackScenes,
-                clearedScenes: targetSceneNumbers.filter((sceneNumber) =>
-                  previousFallbacks.includes(sceneNumber),
-                ),
-              });
-              sendLog(
-                'code',
-                'success',
-                tr(
-                  `تم اجتياز التحقق للمشاهد ${targetSceneNumbers.join(', ')} — أُزيل تنبيه القالب الاحتياطي من الخط الزمني.`,
-                  `Scenes ${targetSceneNumbers.join(', ')} passed validation cleanly — their fallback warnings were removed from the timeline.`,
-                ),
-              );
-            }
-          }
-        } else {
-          const fallbackAttempts = buildChatAttempts(
-            studioSettings.aiProvider,
-            studioSettings.aiModel,
-            exportKeys,
-          );
-          const finalizeResult = await finalizeGeneratedSceneSet(job, {
-            attempts: fallbackAttempts,
-            keys: exportKeys,
-            onLog: (level, message) => sendLog('code', level, message),
-            initialFailure: openCodeFailure || undefined,
-          });
-          if (finalizeResult.aiScenes.length > 0) {
-            sendLog(
-              'code',
-              'success',
-              tr(
-                `تم إنقاذ ${finalizeResult.aiScenes.length} مشهداً عبر مولّد الذكاء الاصطناعي الاحتياطي (${finalizeResult.aiScenes.join(', ')}).`,
-                `Recovered ${finalizeResult.aiScenes.length} scene(s) with the AI scene-generation fallback (${finalizeResult.aiScenes.join(', ')}).`,
-              ),
-            );
-          }
-          if (finalizeResult.fallbackUsed) {
-            job.fallbackUsed = true;
-            job.fallbackReason =
-              finalizeResult.fallbackReason ||
-              tr(
-                'تعذر توليد مشاهد مخصصة، فتم استخدام القوالب الافتراضية.',
-                'Bespoke scene generation failed, so the built-in templates were used.',
-              );
-            const newFallbackScenes = fallbackSceneNumbersForNames(
-              job,
-              finalizeResult.templateScenes,
-            );
-            job.fallbackScenes = mergeFallbackSceneNumbers(
-              job.fallbackScenes,
-              newFallbackScenes,
-            );
-            sendEvent('fallback', {
-              used: true,
-              reason: job.fallbackReason,
-              templateScenes: finalizeResult.templateScenes,
-              sceneNumbers: job.fallbackScenes,
-              newSceneNumbers: newFallbackScenes,
-            });
-            sendLog(
-              'code',
-              'warn',
-              tr(
-                `تنبيه: تم التحويل إلى القوالب الافتراضية — ${job.fallbackReason}`,
-                `Warning: fell back to built-in templates — ${job.fallbackReason}`,
-              ),
-            );
-          }
-
-          const assetResult = ensureUserAssetsRendered(job);
-          if (assetResult.injected.length > 0) {
-            sendLog(
-              'code',
-              'success',
-              tr(
-                `تم ضمان ظهور كل أصول المستخدم في المشاهد: ${assetResult.injected
-                  .map((asset) => asset.originalName || asset.filename)
-                  .join(', ')}.`,
-                `Guaranteed every uploaded asset is rendered on screen: ${assetResult.injected
-                  .map((asset) => asset.originalName || asset.filename)
-                  .join(', ')}.`,
-              ),
-            );
-          }
-          if (assetResult.stillMissing.length > 0) {
-            sendLog(
-              'code',
-              'warn',
-              tr(
-                `تعذر إدراج بعض الأصول المرفوعة: ${assetResult.stillMissing
-                  .map((asset) => asset.originalName || asset.filename)
-                  .join(', ')}.`,
-                `Could not place some uploaded assets: ${assetResult.stillMissing
-                  .map((asset) => asset.originalName || asset.filename)
-                  .join(', ')}.`,
-              ),
-            );
-          }
-
-          let validation = await validateGeneratedScenes();
-          if (!validation.ok) {
-            console.log(
-              `[export] generated scenes failed TypeScript validation:\n${validation.errors}`,
-            );
-            sendLog(
-              'code',
-              'warn',
-              tr(
-                `مشاهد opencode لم تجتز TypeScript — سيتم إصلاح المشاهد المتأثرة فقط. ${validation.errors}`,
-                `Generated scenes failed TypeScript — repairing only the affected scenes. ${validation.errors}`,
-              ),
-            );
-            const repairResult = await repairFailingGeneratedScenes(
-              job,
-              validation.errors,
-              {
-                attempts: fallbackAttempts,
-                keys: exportKeys,
-                onLog: (level, message) => sendLog('code', level, message),
-              },
-            );
-            let changedNames = repairResult.changedNames;
-            if (
-              changedNames.length === 0 &&
-              /src[\\/]generated[\\/]index\.ts/.test(validation.errors)
-            ) {
-              syncGeneratedRegistry();
-              changedNames = ['index.ts'];
-            }
-            if (changedNames.length > 0) {
-              validation = await validateGeneratedScenes();
-            }
-            if (!validation.ok) {
-              console.log(
-                `[export] generated scenes still failed after targeted repair:\n${validation.errors}`,
-              );
-              throw new Error(
-                tr(
-                  `تعذر التحقق من مشاهد Remotion المولّدة بعد إصلاح المشاهد المتأثرة فقط: ${validation.errors}`,
-                  `Could not validate the generated Remotion scenes after repairing only the affected scenes: ${validation.errors}`,
-                ),
-              );
-            }
-            const healedSceneNames = repairResult.healedNames.filter(
-              (name) => name !== 'index.ts',
-            );
-            if (healedSceneNames.length > 0) {
-              sendLog(
-                'code',
-                'success',
-                tr(
-                  `تم إصلاح المشاهد ${healedSceneNames.join(', ')} تلقائياً بعد محاولة إصلاح واحدة موجهة.`,
-                  `Self-healed scenes ${healedSceneNames.join(', ')} with one targeted retry.`,
-                ),
-              );
-            }
-            const fallbackSceneNames = repairResult.fallbackNames.filter(
-              (name) => name !== 'index.ts',
-            );
-            if (fallbackSceneNames.length > 0) {
-              job.fallbackUsed = true;
-              job.fallbackReason =
-                job.fallbackReason ||
-                tr(
-                  `تم إصلاح المشاهد المتأثرة (${fallbackSceneNames.join(', ')}) بقوالب بديلة بعد فشل محاولة الإصلاح التلقائي.`,
-                  `Repaired the affected scenes (${fallbackSceneNames.join(', ')}) with fallback templates after the self-heal retry also failed.`,
-                );
-              const newFallbackScenes = fallbackSceneNumbersForNames(
-                job,
-                fallbackSceneNames,
-              );
-              job.fallbackScenes = mergeFallbackSceneNumbers(
-                job.fallbackScenes,
-                newFallbackScenes,
-              );
-              sendEvent('fallback', {
-                used: true,
-                reason: job.fallbackReason,
-                templateScenes: fallbackSceneNames,
-                sceneNumbers: job.fallbackScenes,
-                newSceneNumbers: newFallbackScenes,
-              });
-              sendLog(
-                'code',
-                'warn',
-                tr(
-                  `تنبيه: تم إصلاح المشاهد ${fallbackSceneNames.join(', ')} بقوالب بديلة — ${validation.errors}`,
-                  `Warning: repaired scenes ${fallbackSceneNames.join(', ')} with fallback templates — ${validation.errors}`,
-                ),
-              );
-            }
-            const repairedAssets = ensureUserAssetsRendered(job);
-            if (repairedAssets.injected.length > 0) {
-              sendLog(
-                'code',
-                'success',
-                tr(
-                  `أعيد إدراج أصول المستخدم بعد الإصلاح: ${repairedAssets.injected
-                    .map((asset) => asset.originalName || asset.filename)
-                    .join(', ')}.`,
-                  `Reinserted uploaded assets after repair: ${repairedAssets.injected
-                    .map((asset) => asset.originalName || asset.filename)
-                    .join(', ')}.`,
-                ),
-              );
-            }
-            if (repairedAssets.injected.length > 0) {
-              const postAssetValidation = await validateGeneratedScenes();
-              if (!postAssetValidation.ok) {
-                throw new Error(
-                  tr(
-                    `تعذر التحقق من مشاهد أصول المستخدم بعد الإصلاح: ${postAssetValidation.errors}`,
-                    `Could not validate the user-asset scenes after repair: ${postAssetValidation.errors}`,
-                  ),
-                );
-              }
-            }
-            sendLog(
-              'code',
-              healedSceneNames.length > 0 && fallbackSceneNames.length === 0
-                ? 'success'
-                : 'warn',
-              tr(
-                `تمت معالجة المشاهد المتأثرة فقط (${changedNames.join(', ')}): إصلاح تلقائي ${healedSceneNames.length} وقالب احتياطي ${fallbackSceneNames.length}.`,
-                `Handled only the affected scenes (${changedNames.join(', ')}): ${healedSceneNames.length} self-healed, ${fallbackSceneNames.length} fallback.`,
-              ),
-            );
-          }
-          attachGeneratedComponents(job);
-        }
-        syncExportProject(job);
-        const videoData = buildParentVideoData(job, job.masterPrompt);
-        job.videoData = videoData;
-        writeJsonFile(DATA_FILE, videoData);
-
-        let generatedChars = 0;
-        for (const scene of job.scenes) {
-          if (!scene.generatedComponent) continue;
-          try {
-            generatedChars += fs.statSync(
-              path.join(GENERATED_DIR, `${scene.generatedComponent}.tsx`),
-            ).size;
-          } catch {
-            // ignore
-          }
-        }
-        const inputTokens = Math.max(1, Math.round(openCodePrompt.length / 4));
-        const outputTokens = Math.max(1, Math.round(generatedChars / 4));
-        recordUsage({
-          aiInputTokens: inputTokens,
-          aiOutputTokens: outputTokens,
-          aiCalls: 1,
-          aiUsd: estimateAiUsd(studioSettings.aiModel, inputTokens, outputTokens),
-          aiModel: studioSettings.aiModel,
+        await runExportJobPipeline(job, {
+          keys: resolveApiKeys(req),
+          onStep: sendStep,
+          onLog: sendLog,
+          onEvent: sendEvent,
+          onComplete: emitComplete,
         });
-        sendLog(
-          'code',
-          'success',
-          job.tweakInstruction
-            ? tr(
-                `تم تطبيق التعديل السريع على ${job.scenes.length} مشهداً مع الحفاظ على الصوت الحالي.`,
-                `Applied the quick tweak across ${job.scenes.length} scenes while preserving current audio.`,
-              )
-            : tr(
-                `opencode كتب ${job.scenes.length} مشهداً مخصصاً وأُضيفت إلى سجل src/generated.`,
-                `opencode wrote ${job.scenes.length} bespoke scenes and registered them in src/generated.`,
-              ),
-        );
-        sendStep('code', 'completed', 70);
-        throwIfExportCancelled(job.id);
-
-        // Step 3 — Render final MP4 and register it.
-        sendStep('render', 'active', 74);
-        const renderVideoData = buildParentVideoData(job, job.masterPrompt);
-        job.videoData = renderVideoData;
-        writeJsonFile(DATA_FILE, renderVideoData);
-        const renderFrames = job.scenes.reduce(
-          (total, scene) => total + sceneDurationInFrames(scene, job.fps),
-          0,
-        );
-        recordUsage({
-          renderedFrames: renderFrames,
-          renderJobs: 1,
-          renderUsd: 0,
-        });
-        sendLog(
-          'render',
-          'info',
-          tr(
-            `بدء تصيير MainComposition (${job.aspectRatio} @ ${job.fps}fps).`,
-            `Starting MainComposition render (${job.aspectRatio} @ ${job.fps}fps).`,
-          ),
-        );
-
-        const result = await renderJobWithSceneCache(
-          job,
-          renderVideoData,
-          (progress) => {
-            sendStep('render', 'active', Math.min(99, 74 + Math.round(progress * 0.25)));
-          },
-          (level, message) => sendLog('render', level, message),
-          (remainingSec) => sendEvent('time', { remainingSec, updatedAt: Date.now() }),
-        );
-
-        job.status = 'completed';
-        job.outputPath = result.outputPath;
-        job.outputFile = result.outputFile;
-        try {
-          job.outputSize = fs.statSync(result.outputPath).size;
-        } catch {
-          job.outputSize = undefined;
-        }
-        registerMediaTitle(job.outputName, job.title || job.masterPrompt || job.id, job.id);
-        syncExportProject(job);
-        saveRenderProjectSnapshot(job);
-        sendStep('render', 'completed', 100);
-        sendLog(
-          'render',
-          'success',
-          tr(
-            `اكتمل التصدير: ${result.outputFile}`,
-            `Export complete: ${result.outputFile}`,
-          ),
-        );
-        emitComplete();
-      } catch (error) {
-        if (isExportCancelled(job.id)) {
-          job.status = 'cancelled';
-          job.error = tr(
-            'تم إيقاف عملية التصدير بواسطة المستخدم.',
-            'Export was cancelled by the user.',
-          );
-          sendEvent('cancelled', { jobId: job.id, message: job.error });
-        } else {
-          job.status = 'error';
-          job.error =
-            error instanceof Error
-              ? error.message
-              : tr('فشلت عملية التصدير.', 'Export failed.');
-          sendEvent('error', { message: job.error });
-        }
       } finally {
-        exportStreamEmitters.delete(job.id);
-        releaseExportLock(job.id);
         if (!closed) res.end();
       }
     };
@@ -14382,55 +15226,9 @@ async function startServer() {
   });
 
   app.post('/api/render/start', async (req: Request, res: Response) => {
-    const body = (req.body || {}) as {
-      topic?: unknown;
-      scenes?: unknown;
-      userAssets?: unknown;
-      visualStyle?: unknown;
-      aspectRatio?: unknown;
-      fps?: unknown;
-      voiceoverEnabled?: unknown;
-      cleanBrollMode?: unknown;
-      respectSafeZone?: unknown;
-      voiceProvider?: unknown;
-      voiceId?: unknown;
-      modelId?: unknown;
-      stability?: unknown;
-      similarityBoost?: unknown;
-      style?: unknown;
-      speakerBoost?: unknown;
-      speed?: unknown;
-      sfxEnabled?: unknown;
-      sfxVolume?: unknown;
-      sfxMode?: unknown;
-      backgroundPreset?: unknown;
-      brandKit?: unknown;
-      scriptLanguage?: unknown;
-      language?: unknown;
-      scriptDepth?: unknown;
-      creativeCodeMode?: unknown;
-      scriptPacing?: unknown;
-      captionAnimationStyle?: unknown;
-      captionStyle?: unknown;
-      captionColors?: unknown;
-      captionBottomOffset?: unknown;
-      captionSize?: unknown;
-      wordsPerScreen?: unknown;
-      captionsEnabled?: unknown;
-      uiLanguage?: unknown;
-    };
-
+    const body = (req.body || {}) as RenderJobBody;
     const requestLanguage = normalizeUiLanguage(body.uiLanguage);
     const requestText = (ar: string, en: string) => (requestLanguage === 'en' ? en : ar);
-    if (!Array.isArray(body.scenes) || body.scenes.length === 0) {
-      res.status(400).json({
-        error: requestText(
-          'يجب وجود مشهد واحد على الأقل للتصيير.',
-          'At least one scene is required to render.',
-        ),
-      });
-      return;
-    }
     if (exportLockIsActive()) {
       res.status(409).json({
         error: requestText(
@@ -14441,214 +15239,28 @@ async function startServer() {
       return;
     }
 
-    const brandRaw = (body.brandKit && typeof body.brandKit === 'object'
-      ? body.brandKit
-      : {}) as Record<string, unknown>;
-    const brandKit: RenderBrandKit = {
-      accentColor: safeColor(brandRaw.accentColor, '#E77B40'),
-      bgColor: safeColor(brandRaw.bgColor, '#0B0F17'),
-      textColor: safeColor(brandRaw.textColor, DEFAULT_BRAND_KIT.textColor),
-      primaryColor: safeColor(brandRaw.primaryColor, DEFAULT_BRAND_KIT.primaryColor),
-      secondaryColor: safeColor(brandRaw.secondaryColor, DEFAULT_BRAND_KIT.secondaryColor),
-      watermark:
-        typeof brandRaw.watermark === 'string' ? brandRaw.watermark.trim().slice(0, 60) : '',
-      watermarkEnabled: brandRaw.watermarkEnabled !== false,
-      watermarkPosition: normalizeWatermarkPosition(brandRaw.watermarkPosition),
-      watermarkSize: normalizeWatermarkSize(brandRaw.watermarkSize),
-    };
+    const built = buildRenderJob(body, resolveApiKeys(req));
+    if (!built.ok) {
+      res.status(built.status).json({ error: built.error });
+      return;
+    }
+    const { job, topic } = built;
 
-    const { elevenlabsKey } = resolveApiKeys(req);
-    const jobId = crypto.randomUUID();
-    const fps = Number(body.fps) === 30 ? 30 : 60;
-    const requestedSfxVolume = Number(body.sfxVolume);
-    const sfxVolume = Number.isFinite(requestedSfxVolume)
-      ? Math.min(1, Math.max(0, requestedSfxVolume))
-      : DEFAULT_STUDIO_SETTINGS.sfxVolume;
-    const requestedBackgroundPreset = normalizeBackgroundPreset(
-      body.backgroundPreset,
-      normalizeBackgroundPreset(studioSettings.backgroundPreset),
-    );
-    const topic = cleanSettingString(
-      body.topic,
-      normalizeScriptDepth(body.scriptDepth, 'analytical') === 'article' ? 20000 : 1200,
-    );
-    const requestedSfxMode = body.sfxMode === 'manual' ? 'manual' : 'auto';
-    const requestVoiceoverEnabled = Boolean(body.voiceoverEnabled);
-    const requestSfxEnabled = Boolean(body.sfxEnabled);
-    const renderScenes = applySceneVariety(
-      normalizeScenes(body.scenes),
-      requestedBackgroundPreset,
-      topic,
-    );
-    const curatedScenes =
-      requestedSfxMode === 'manual'
-        ? renderScenes
-        : curateSceneSfx(renderScenes, topic, {
-            voiceoverEnabled: requestVoiceoverEnabled,
-            sfxEnabled: requestSfxEnabled,
-          });
-    const renderAspectRatio =
-      typeof body.aspectRatio === 'string' ? body.aspectRatio : '9:16';
-    const respectSafeZone =
-      (typeof body.respectSafeZone === 'boolean'
-        ? body.respectSafeZone
-        : renderAspectRatio === '9:16') && renderAspectRatio === '9:16';
-    const job: RenderJob = {
-      id: jobId,
-      createdAt: Date.now(),
-      scenes: curatedScenes,
-      userAssets: normalizeUserAssets(body.userAssets),
-      visualStyle: normalizeVisualStyleValue(body.visualStyle, studioSettings.visualStyle),
-      aspectRatio: renderAspectRatio,
-      fps,
-      voiceoverEnabled: Boolean(body.voiceoverEnabled),
-      cleanBrollMode: body.cleanBrollMode === true,
-      respectSafeZone,
-      voiceProvider: normalizeVoiceProvider(
-        body.voiceProvider,
-        studioSettings.voiceProvider,
-      ),
-      voiceId: typeof body.voiceId === 'string' ? body.voiceId : studioSettings.voiceId,
-      modelId: typeof body.modelId === 'string' ? body.modelId : studioSettings.voiceModelId,
-      voiceStability: clampNumber(body.stability, studioSettings.voiceStability, 0, 1),
-      voiceSimilarityBoost: clampNumber(
-        body.similarityBoost,
-        studioSettings.voiceSimilarityBoost,
-        0,
-        1,
-      ),
-      voiceStyle: clampNumber(body.style, studioSettings.voiceStyle, 0, 1),
-      voiceSpeakerBoost:
-        typeof body.speakerBoost === 'boolean'
-          ? body.speakerBoost
-          : studioSettings.voiceSpeakerBoost,
-      voiceSpeed: clampNumber(body.speed, studioSettings.voiceSpeed, 0.7, 1.2),
-      sfxEnabled: Boolean(body.sfxEnabled),
-      sfxVolume,
-      sfxMode: requestedSfxMode,
-      backgroundPreset: requestedBackgroundPreset,
-      brandKit,
-      scriptLanguage: normalizeVideoLanguage(
-        body.language ?? body.scriptLanguage,
-        studioSettings.scriptLanguage,
-      ),
-      scriptDepth: normalizeScriptDepth(body.scriptDepth, studioSettings.scriptDepth),
-      creativeCodeMode: normalizeCreativeCodeMode(
-        body.creativeCodeMode,
-        studioSettings.creativeCodeMode,
-      ),
-      scriptPacing: normalizeScriptPacing(body.scriptPacing, studioSettings.scriptPacing),
-      captionAnimationStyle: normalizeCaptionAnimationStyle(
-        body.captionStyle ?? body.captionAnimationStyle,
-        studioSettings.captionAnimationStyle,
-      ),
-      captionColors: normalizeCaptionColors(
-        body.captionColors ?? studioSettings.captionColors,
-        brandKit,
-      ),
-      captionBottomOffset: normalizeCaptionBottomOffset(
-        body.captionBottomOffset ?? studioSettings.captionBottomOffset,
-      ),
-      captionSize: normalizeCaptionSize(
-        body.captionSize ?? studioSettings.captionSize,
-      ),
-      wordsPerScreen: normalizeWordsPerScreen(
-        body.wordsPerScreen,
-        studioSettings.wordsPerScreen,
-      ),
-      captionsEnabled:
-        Boolean(body.captionsEnabled) && Boolean(body.voiceoverEnabled),
-      enable25D: false,
-      elevenlabsKey,
-      uiLanguage: normalizeUiLanguage(body.uiLanguage),
-      status: 'queued',
-    };
-
-    const videoTitle = deriveVideoTitle(job, topic);
-    job.title = videoTitle;
-    job.outputName = makeOutputName(videoTitle, job.id, job.createdAt);
-
-    // Generate the selected ElevenLabs voice for EVERY scene before Remotion starts.
-    // Each scene duration is then measured from the produced MP3 with ffprobe.
-    const prepLog = (level: 'info' | 'success' | 'warn' | 'error', message: string) => {
-      const prefix = level === 'error' ? '[render:error]' : '[render]';
-      console.log(`${prefix} ${redactSecretText(message)}`);
-    };
-    const generatedAudio = await prepareSceneAudio(job, prepLog);
-    job.audioPrepared = true;
-
-    const plannedFrames = job.scenes.reduce(
-      (total, scene) => total + sceneDurationInFrames(scene, job.fps),
-      0,
-    );
-    const renderUsage: UsageDelta = {
-      ttsCharacters: job.usage?.ttsCharacters || 0,
-      ttsCalls: job.usage?.ttsCalls || 0,
-      ttsUsd: job.usage?.ttsUsd || 0,
-      renderedFrames: plannedFrames,
-      renderJobs: 1,
-      renderUsd: 0,
-    };
-    recordUsage(renderUsage);
-
-    const videoData = buildParentVideoData(job);
-    job.videoData = videoData;
-    writeJsonFile(DATA_FILE, videoData);
-
-    const project = normalizeProjectState({
-      topic:
-        topic ||
-        readProjectState()?.topic ||
-        readParentData()?.meta?.topic ||
-        '',
-      scenes: job.scenes,
-      userAssets: job.userAssets,
-      voiceProvider: job.voiceProvider,
-      voiceId: job.voiceId,
-      voiceModelId: job.modelId,
-      voiceStability: job.voiceStability,
-      voiceSimilarityBoost: job.voiceSimilarityBoost,
-      voiceStyle: job.voiceStyle,
-      voiceSpeakerBoost: job.voiceSpeakerBoost,
-      voiceSpeed: job.voiceSpeed,
-      voiceoverEnabled: job.voiceoverEnabled,
-      cleanBrollMode: job.cleanBrollMode,
-      visualStyle: job.visualStyle,
-      aspectRatio: job.aspectRatio,
-      fps: job.fps,
-      scriptLanguage: job.scriptLanguage,
-      scriptDepth: job.scriptDepth,
-      creativeCodeMode: job.creativeCodeMode,
-      scriptPacing: job.scriptPacing,
-      captionAnimationStyle: job.captionAnimationStyle,
-      captionColors: job.captionColors,
-      captionBottomOffset: job.captionBottomOffset,
-      captionSize: job.captionSize,
-      wordsPerScreen: job.wordsPerScreen,
-      captionsEnabled: job.captionsEnabled,
-      respectSafeZone: job.respectSafeZone,
-      brandKit: job.brandKit,
-      sfxEnabled: job.sfxEnabled,
-      sfxVolume: job.sfxVolume,
-      sfxMode: job.sfxMode,
-      backgroundPreset: job.backgroundPreset,
-      updatedAt: Date.now(),
-    });
-    if (project) saveProjectState(project);
-
-    renderJobs.set(jobId, job);
+    // Prepare voiceover audio and project state exactly like the original route.
+    const prepared = await prepareRenderJobForRender(job, topic);
+    renderJobs.set(job.id, job);
     res.json({
-      jobId,
-      fps,
+      jobId: job.id,
+      fps: job.fps,
       totalScenes: job.scenes.length,
-      generatedAudio,
+      generatedAudio: prepared.generatedAudio,
       audioPrepared: true,
       totalDurationSec: job.scenes.reduce((total, scene) => total + scene.durationSec, 0),
       dataFile: path.relative(PROJECT_ROOT, DATA_FILE),
       outputFile: path.relative(PROJECT_ROOT, renderOutputPath(job)),
       title: job.title || null,
       outputName: job.outputName || null,
-      usage: renderUsage,
+      usage: prepared.usage,
       usageSummary: buildUsageResponse(),
     });
   });
@@ -14808,167 +15420,13 @@ async function startServer() {
     job.status = 'rendering';
 
     const runPipeline = async () => {
-      sendEvent('step', { step: 'script', status: 'active', progress: 10 });
-      sendLog(
-        'script',
-        'info',
-        tr(
-          `تجهيز ${job.scenes.length} مشاهد في src/data.json بنمط ${job.visualStyle}`,
-          `Preparing ${job.scenes.length} scenes in src/data.json using ${job.visualStyle} style`,
-        ),
-      );
-      let videoData = buildParentVideoData(job);
-      job.videoData = videoData;
-      writeJsonFile(DATA_FILE, videoData);
-      sendEvent('step', { step: 'script', status: 'completed', progress: 25 });
-      sendLog(
-        'script',
-        'success',
-        tr(
-          'تمت مزامنة السكربت مع src/data.json في مشروع Remotion.',
-          'Script synced with src/data.json in the Remotion project.',
-        ),
-      );
-
-      sendEvent('step', { step: 'voices', status: 'active', progress: 35 });
-      if (job.voiceoverEnabled) {
-        sendLog(
-          'voices',
-          'info',
-          tr(
-            `المسار الصوتي ${job.modelId} جاهز للصوت ${job.voiceId.slice(0, 8)} عبر public/audio.`,
-            `Voice track (${job.voiceProvider}) is ready for voice ${job.voiceId.slice(0, 12)} via public/audio.`,
-          ),
-        );
-      } else {
-        sendLog(
-          'voices',
-          'warn',
-          tr(
-            'التعليق الصوتي معطّل — سيتم التصيير بدون تعليق صوتي.',
-            'Voiceover is disabled — rendering without voiceover.',
-          ),
-        );
-      }
-      const audioCount = job.audioPrepared
-        ? job.scenes.filter((scene) => Boolean(scene.audioSrc)).length
-        : await prepareSceneAudio(job, (level, message) =>
-            sendLog('voices', level, message),
-          );
-      if (job.audioPrepared) {
-        sendLog(
-          'voices',
-          'success',
-          tr(
-            `تم تجهيز ${audioCount} ملف صوتي عبر ElevenLabs قبل بدء التصيير مع قياس المدد الفعلية.`,
-            `Prepared ${audioCount} voiceover audio file(s) before rendering with measured real durations.`,
-          ),
-        );
-      }
-      videoData = buildParentVideoData(job);
-      job.videoData = videoData;
-      writeJsonFile(DATA_FILE, videoData);
-      refreshTimings();
-      sendEvent('step', { step: 'voices', status: 'completed', progress: 50 });
-      sendLog(
-        'voices',
-        'success',
-        tr(
-          `تم تجهيز ${audioCount} ملف صوتي في public/audio وربطها بـ src/data.json.`,
-          `Prepared ${audioCount} audio file(s) in public/audio and linked them to src/data.json.`,
-        ),
-      );
-
-      sendEvent('step', { step: 'sync', status: 'active', progress: 60 });
-      sendLog(
-        'sync',
-        'info',
-        tr(
-          `الجدول الزمني: ${totalFrames} إطاراً بمعدل ${job.fps}fps (${totalDurationSec.toFixed(1)} ثانية).`,
-          `Timeline: ${totalFrames} frames at ${job.fps}fps (${totalDurationSec.toFixed(1)} seconds).`,
-        ),
-      );
-      sendLog(
-        'sync',
-        job.sfxEnabled ? 'success' : 'warn',
-        job.sfxEnabled
-          ? tr(
-              `المؤثرات الصوتية مفعّلة بمستوى ${Math.round(job.sfxVolume * 100)}% باستخدام public/sfx.`,
-              `SFX are enabled at ${Math.round(job.sfxVolume * 100)}% using public/sfx.`,
-            )
-          : tr(
-              'المؤثرات الصوتية معطّلة لهذا التصيير.',
-              'SFX are disabled for this render.',
-            ),
-      );
-      sendEvent('step', { step: 'sync', status: 'completed', progress: 75 });
-      sendLog(
-        'sync',
-        'success',
-        tr(
-          `اكتملت مزامنة ${timings.length} مشاهد مع MainComposition.`,
-          `Synced ${timings.length} scenes with MainComposition.`,
-        ),
-      );
-
-      sendEvent('step', { step: 'render', status: 'active', progress: 82 });
-      sendLog(
-        'render',
-        'info',
-        tr(
-          `بدء remotion render MainComposition (${job.aspectRatio} @ ${job.fps}fps, concurrency=2)...`,
-          `Starting remotion render MainComposition (${job.aspectRatio} @ ${job.fps}fps, concurrency=2)...`,
-        ),
-      );
-
       try {
-        const result = await renderJobWithSceneCache(
-          job,
-          videoData,
-          (progress) => {
-            sendEvent('step', {
-              step: 'render',
-              status: 'active',
-              progress: Math.min(99, 82 + Math.round(progress * 0.17)),
-            });
-          },
-          (level, message) => sendLog('render', level, message),
-          (remainingSec) =>
-            sendEvent('time', {
-              remainingSec,
-              updatedAt: Date.now(),
-            }),
-        );
-
-        job.status = 'completed';
-        job.outputPath = result.outputPath;
-        job.outputFile = result.outputFile;
-        try {
-          job.outputSize = fs.statSync(result.outputPath).size;
-        } catch {
-          job.outputSize = undefined;
-        }
-        registerMediaTitle(job.outputName, job.title || job.id, job.id);
-
-        sendEvent('step', { step: 'render', status: 'completed', progress: 100 });
-        sendLog(
-          'render',
-          'success',
-          tr(
-            `اكتمل تصيير MainComposition إلى ${result.outputFile}.`,
-            `MainComposition render complete: ${result.outputFile}.`,
-          ),
-        );
-        emitComplete();
-      } catch (error) {
-        job.status = 'error';
-        job.error =
-          error instanceof Error
-            ? error.message
-            : tr('فشل تصيير Remotion.', 'Remotion render failed.');
-        sendEvent('step', { step: 'render', status: 'error', progress: 100 });
-        sendLog('render', 'error', job.error);
-        sendEvent('error', { message: job.error });
+        await runRenderJobPipeline(job, {
+          onStep: (event) => sendEvent('step', { ...event }),
+          onLog: sendLog,
+          onEvent: sendEvent,
+          onComplete: emitComplete,
+        });
       } finally {
         if (!closed) res.end();
       }
@@ -14977,9 +15435,44 @@ async function startServer() {
     void runPipeline();
   });
 
+  // REST API (/api/v1) + MCP server (/mcp) reuse the exact same core functions as
+  // the dashboard routes above through the shared studioCore adapter.
+  const apiConfig = resolveApiConfig(process.env, {
+    projectRoot: PROJECT_ROOT,
+    host: HOST,
+    port: PORT,
+  });
+  const apiLogger = createApiLogger(apiConfig.logLevel);
+  apiRuntime = createStudioApiRuntime({
+    app,
+    core: studioCore,
+    config: apiConfig,
+    logger: apiLogger,
+    version: readPackageVersion(),
+  });
+  apiLogger.info(
+    `REST API: http://${HOST}:${PORT}/api/v1 · MCP: ${
+      apiConfig.mcpEnabled ? 'POST /mcp + GET /mcp/sse' : 'disabled'
+    } · concurrency: ${apiConfig.maxConcurrentRenders} · DATA_DIR: ${apiConfig.dataDir}`,
+  );
+  if (apiConfig.apiKey) {
+    apiLogger.info(
+      'API_KEY is set: /api/v1 (except /health) and /mcp require "Authorization: Bearer <API_KEY>".',
+    );
+  }
+
   const distDir = path.join(DASHBOARD_DIR, 'dist');
-  const useBuiltDashboard = IS_PROD && fs.existsSync(path.join(distDir, 'index.html'));
-  if (useBuiltDashboard) {
+  const dashboardDisabled = !isDashboardUiEnabled();
+  const useBuiltDashboard =
+    !dashboardDisabled && IS_PROD && fs.existsSync(path.join(distDir, 'index.html'));
+  if (dashboardDisabled) {
+    apiLogger.info('Dashboard UI disabled (ZOEDIT_DASHBOARD=0); serving the REST API and MCP only.');
+    app.get('*', (_req: Request, res: Response) => {
+      res.status(404).json({
+        error: 'Not found. The dashboard UI is disabled (ZOEDIT_DASHBOARD=0); use /api/v1 or /mcp.',
+      });
+    });
+  } else if (useBuiltDashboard) {
     app.use(express.static(distDir));
     app.get('*', (_req: Request, res: Response) => {
       res.sendFile(path.join(distDir, 'index.html'));

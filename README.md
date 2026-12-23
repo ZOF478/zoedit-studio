@@ -1,6 +1,6 @@
 # Zoedit Studio
 
-**AI-Directed Motion Graphics Studio — v1.3.3**
+**AI-Directed Motion Graphics Studio — v1.4.0**
 
 **Zoedit Studio — استوديو الموشن جرافيك بمساعدة الذكاء الاصطناعي**
 
@@ -9,7 +9,7 @@ Zoedit Studio turns an idea, script, logo, or screenshot into a rendered short-f
 - Live app: **https://studio.zoedit.com**
 - Source: **https://github.com/ZOF478/zoedit-studio**
 - Contact: **studio@zoedit.com**
-- Current version: **1.3.3** (`zoedit-studio --version`)
+- Current version: **1.4.0** (`zoedit-studio --version`)
 
 ## The Story Behind Zoedit Studio
 
@@ -24,6 +24,15 @@ Layout rules, color contrast, sound effects, motion direction, and library disco
 - **Aspect-ratio-aware layouts** — `dashboard/generation/layoutRules.ts` enforces true vertical/horizontal centering and stacks split-screen scenes top-and-bottom in `9:16`, while keeping side-by-side columns in `16:9`.
 - **Dynamic asset and library discovery** — `dashboard/generation/installedLibraries.ts` exposes installed scene libraries, and `dashboard/mapDatasets.ts` detects local `.geojson` / `.topojson` files in `public/map-datasets/` for offline multi-layer vector maps.
 - **Frame-synced SFX** — local sound-effect durations are scanned dynamically so whooshes, pops, and risers align with camera moves and visual reveals.
+
+## What's New in v1.4.0
+
+- **REST API (`/api/v1`)** — JSON endpoints for `health`, `jobs` (create/status/cancel/output streaming), `projects`, and `assets`; optional `Authorization: Bearer <API_KEY>` protection with `/api/v1/health` kept open for monitoring.
+- **MCP server (dual transport)** — official `@modelcontextprotocol/sdk` tools (`create_video`, `get_job_status`, `cancel_job`, `list_projects`, `list_assets`, `render_project`) served over **Streamable HTTP** (`POST /mcp`), **legacy SSE** (`GET /mcp/sse` + `POST /mcp/messages`), and a **stdio bridge** (`bin/zoedit-mcp.mjs` / `npm run mcp`) for Cline, Claude Desktop, Cursor, and OpenCode.
+- **Persistent async job queue** — video generation and Remotion renders run through a disk-backed queue (`DATA_DIR/jobs.json`) with configurable `MAX_CONCURRENT_RENDERS` (default `1`), clean cancellation, restart recovery, and compressed log summaries.
+- **One shared core** — the dashboard, REST API, and MCP all call the exact same extracted builders/pipelines (`buildExportJob`, `buildRenderJob`, `runExportJobPipeline`, `runRenderJobPipeline`), so behavior never diverges.
+- **Background-ready deployment** — `deploy/zoedit-api.service` (systemd, `Restart=always`), `Dockerfile`, `docker-compose.yml`, graceful `SIGINT`/`SIGTERM` shutdown, plus `docs/API_AND_MCP.md` with curl, MCP client configs, and Nginx/Cloudflare guidance.
+- **Motion & asset polish** — refined generated-scene transform origin and parallax layer offsets so animated surfaces stay anchored while elements move.
 
 ## What's New in v1.3.3
 
@@ -66,6 +75,7 @@ Layout rules, color contrast, sound effects, motion direction, and library disco
 | **v1.3.1** | Rich generation restoration | Restored rich scene generation, asset injection, voiceover confirmation modal, and topic prompt generator. |
 | **v1.3.2** | Reliability & safety | Self-healing scene retries, strict offline sanitizer, cumulative fallback alerts, targeted quick tweaks, and two-step cancel confirmation. |
 | **v1.3.3** | Modular architecture + offline maps | Isolated scene-generation modules, AST clamp sanitizer, smart WCAG palette derivation, aspect-ratio split layouts, offline multi-layer vector maps, and frame-synced SFX. |
+| **v1.4.0** | REST API + MCP + background queue | Headless `/api/v1` REST API, dual-transport MCP server (Streamable HTTP, SSE, stdio), persistent disk-backed job queue, systemd/Docker deployment, graceful shutdown, and motion/asset refinements. |
 
 ## Highlights
 
@@ -193,7 +203,7 @@ If the repository was installed from a fork or custom remote, update that remote
 | `--no-open` | off | Do not open a browser. Useful for VPS, containers, and headless machines. |
 | `--open` | off | Force-open the browser even when an SSH session is detected. |
 | `--help`, `-h` | — | Print usage, flags, and examples. |
-| `--version`, `-v` | — | Print the installed version (currently `1.3.3`). |
+| `--version`, `-v` | — | Print the installed version (currently `1.4.0`). |
 | `update` | — | Safely pull the latest `main`, reinstall, rebuild, and refresh the global CLI. |
 
 The CLI reuses an already-running Zoedit Studio instance and automatically reclaims stale Zoedit Studio listeners. Remotion Studio runs on an internal loopback port (`3333`–`3353`, never exposed directly) and is fully proxied at `/studio/` through the dashboard port, including HTTP, API calls, live events, and WebSockets. The dashboard is served at `/`; open `/studio/` to launch Remotion Studio.
@@ -420,7 +430,50 @@ pm2 startup
 
 The dashboard still binds to `127.0.0.1`; it is not exposed publicly.
 
+## REST API & MCP Server
+
+The same server that serves the dashboard also exposes a production-ready REST API
+(`/api/v1`) and an MCP server (`POST /mcp` Streamable HTTP, `GET /mcp/sse` legacy SSE,
+plus a `stdio` bridge at `bin/zoedit-mcp.mjs`). Both reuse the exact dashboard
+generation/render pipeline and run heavy jobs through a persistent async queue
+(`DATA_DIR/jobs.json`, `MAX_CONCURRENT_RENDERS`, default `1`).
+
+```bash
+# Bearer auth is enforced on all API/MCP routes when API_KEY is set (/api/v1/health stays open)
+curl -s http://127.0.0.1:4789/api/v1/health
+curl -s -X POST http://127.0.0.1:4789/api/v1/jobs \
+  -H "Authorization: Bearer $API_KEY" -H "Content-Type: application/json" \
+  -d '{"prompt":"A 30s explainer about solar panels","format":{"aspectRatio":"9:16","fps":60}}'
+npm run mcp        # stdio MCP server for Cline / Claude Desktop / Cursor / OpenCode
+npm run test:api   # smoke test: health, jobs, MCP tool list
+```
+
+Background deployment templates: `deploy/zoedit-api.service` (systemd),
+`Dockerfile` + `docker-compose.yml`. Full endpoint reference, MCP client configs, and
+Nginx/Cloudflare notes: [`docs/API_AND_MCP.md`](docs/API_AND_MCP.md).
+
 ## Environment Variables
+
+| Variable | Purpose |
+| --- | --- |
+| `PORT` | Dashboard port. Normally set by the CLI. |
+| `HOST` | Dashboard bind address. Defaults to `127.0.0.1`. |
+| `REMOTION_STUDIO_PORT` | Embedded Remotion Studio preview port. |
+| `OPENROUTER_API_KEY` | OpenRouter script-generation models. |
+| `DEEPSEEK_API_KEY` | Direct DeepSeek API key. |
+| `KIEAI_API_KEY` | Kie.ai OpenAI-compatible chat completions. |
+| `ELEVENLABS_API_KEY` | ElevenLabs voices, models, and text-to-speech. |
+| `PIPER_BIN` | Optional path to an existing Piper binary (otherwise downloaded on demand). |
+| `GEMINI_API_KEY` | Optional Gemini fallback for script generation. |
+| `APP_URL` | Public URL of the deployed app. |
+| `API_KEY` | Optional bearer token for `/api/v1` and `/mcp` (health stays public). |
+| `DATA_DIR` | Persistent API job queue directory (defaults to `./out/api-data`). |
+| `MAX_CONCURRENT_RENDERS` | Concurrent generation/render jobs (default `1`, `0` pauses the queue). |
+| `MAX_QUEUED_JOBS` | Max waiting jobs before `429` (default `100`). |
+| `LOG_LEVEL` | API/MCP log level: `debug`, `info`, `warn`, `error`. |
+| `ZOEDIT_DASHBOARD` | `0` serves only the REST API + MCP (no dashboard UI). |
+| `ZOEDIT_MCP` | `0` disables `/mcp` and `/mcp/sse`. |
+| `ZOEDIT_API_URL` | Target URL used by the stdio MCP bridge. |
 
 | Variable | Purpose |
 | --- | --- |
@@ -442,8 +495,12 @@ Keys entered in the dashboard take precedence and are persisted locally in `~/.z
 ```text
 zoedit-studio/
 ├── bin/zoedit-studio.mjs       Smart CLI launcher
-├── scripts/                    Setup, install, and maintenance scripts
+├── bin/zoedit-mcp.mjs          stdio MCP bridge for local AI clients
+├── deploy/                     systemd unit for the background API/MCP service
+├── docs/                       REST API & MCP guide (API_AND_MCP.md)
+├── scripts/                    Setup, install, maintenance, and smoke tests
 ├── dashboard/                  Express + Vite studio UI and API
+│   ├── api/                    REST API (/api/v1), MCP server, persistent job queue
 │   ├── tts/                    Edge/Piper catalogs and providers
 │   ├── mapDatasets.ts          Local GeoJSON/TopoJSON discovery and prompt metadata
 │   └── userAssets.ts           Secure upload, SVG sanitizer, manifest
@@ -458,6 +515,17 @@ zoedit-studio/
 ```
 
 ## Release History
+
+### v1.4.0 — REST API, MCP server, and persistent background job queue
+
+- Added a production-ready REST API under `/api/v1`: `GET /health`, `POST /jobs`, `GET /jobs/:id`, `POST /jobs/:id/cancel`, `GET /jobs/:id/output`, `GET /projects`, and `GET /assets`, with proper HTTP status codes and optional Bearer-token auth (`API_KEY`).
+- Added an MCP server using the official `@modelcontextprotocol/sdk` with the `create_video`, `get_job_status`, `cancel_job`, `list_projects`, `list_assets`, and `render_project` tools, over Streamable HTTP (`POST /mcp`), legacy SSE (`GET /mcp/sse` + `POST /mcp/messages`), and a stdio bridge (`bin/zoedit-mcp.mjs`, `npm run mcp`).
+- Extracted the existing generation/rendering code into shared builders and pipelines so the dashboard, REST API, and MCP all execute the exact same logic while keeping CLI and dashboard behavior unchanged.
+- Added a persistent async job queue (`DATA_DIR/jobs.json`) with `MAX_CONCURRENT_RENDERS` (default `1`), `MAX_QUEUED_JOBS`, graceful cancellation of queued/running jobs, restart recovery, and compact log summaries.
+- Added graceful `SIGINT`/`SIGTERM` shutdown (stops accepting jobs, persists queue state, cleans up Remotion/ffmpeg child processes) and an API-only mode (`ZOEDIT_DASHBOARD=0`).
+- Added deployment assets: `deploy/zoedit-api.service` (systemd, `Restart=always`), `Dockerfile`, `.dockerignore`, `docker-compose.yml`, `docs/API_AND_MCP.md`, and a `npm run test:api` smoke test.
+- Refined generated scene motion/asset anchoring (`transformOrigin` and parallax layer offsets) for more stable animated surfaces.
+- Bumped the root package, dashboard package, metadata, UI version badge, and documentation to `1.4.0`.
 
 ### v1.3.3 — Modular architecture and offline multi-layer maps
 
@@ -519,7 +587,7 @@ npx tsc --noEmit                 # root TypeScript check
 Verify the CLI version:
 
 ```bash
-zoedit-studio --version          # prints 1.3.3
+zoedit-studio --version          # prints 1.4.0
 ```
 
 ## License
